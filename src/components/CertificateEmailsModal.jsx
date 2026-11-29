@@ -50,6 +50,7 @@ import {
   copyRichEmailToClipboard,
   buildSecureClubGmailScript
 } from '../utils/certificateEmailTemplates';
+import { isSharedTestUsn } from '../hooks/useParticipantProfile';
 
 export default function CertificateEmailsModal({
   isOpen,
@@ -137,6 +138,49 @@ export default function CertificateEmailsModal({
   const origin = (publicBaseUrl || (typeof window !== 'undefined' ? window.location.origin : '')).trim().replace(/\/+$/, '');
   const isLocalhostOrigin = /^https?:\/\/(localhost|127\.0\.0\.1)/i.test(origin);
 
+  // Collect known admin identifiers (emails, UIDs, USNs) so admin accounts are excluded from certificate email lists
+  const adminIdentifiers = useMemo(() => {
+    const emails = new Set();
+    const uids = new Set();
+    const usns = new Set();
+
+    rolesList.forEach((r) => {
+      const roleVal = String(r.role || '').trim().toLowerCase();
+      const baseRoleVal = String(r.baseRole || '').trim().toLowerCase();
+      if (roleVal === 'admin' || baseRoleVal === 'admin') {
+        const em = String(r.email || (String(r.id || '').includes('@') ? r.id : '')).trim().toLowerCase();
+        if (em) emails.add(em);
+        if (r.uid) uids.add(String(r.uid).trim());
+        if (r.id && !String(r.id).includes('@')) uids.add(String(r.id).trim());
+        if (r.usn && !isSharedTestUsn(r.usn)) usns.add(String(r.usn).trim().toUpperCase());
+
+        const prof = lookupParticipantProfile(participantsMap, {
+          participantId: r.uid || (!String(r.id || '').includes('@') ? r.id : ''),
+          usn: isSharedTestUsn(r.usn) ? '' : r.usn,
+          email: em,
+          name: r.name
+        });
+        if (prof?.email) emails.add(String(prof.email).trim().toLowerCase());
+        if (prof?.uid) uids.add(String(prof.uid).trim());
+        if (prof?.usn && !isSharedTestUsn(prof.usn)) usns.add(String(prof.usn).trim().toUpperCase());
+      }
+    });
+
+    return { emails, uids, usns };
+  }, [rolesList, participantsMap]);
+
+  const isAdminAccount = ({ email = '', participantId = '', uid = '', usn = '' }) => {
+    const normEmail = String(email || '').trim().toLowerCase();
+    if (normEmail && adminIdentifiers.emails.has(normEmail)) return true;
+    const normPid = String(participantId || '').trim();
+    if (normPid && adminIdentifiers.uids.has(normPid)) return true;
+    const normUid = String(uid || '').trim();
+    if (normUid && adminIdentifiers.uids.has(normUid)) return true;
+    const normUsn = String(usn || '').trim().toUpperCase();
+    if (normUsn && adminIdentifiers.usns.has(normUsn)) return true;
+    return false;
+  };
+
   // Build normalized items per category
   const participantItems = useMemo(() => {
     const merged = [...regAttendance, ...unregAttendance];
@@ -152,7 +196,10 @@ export default function CertificateEmailsModal({
       });
       const resolvedUsn = (rec.participantUsn || prof?.usn || '').trim().toUpperCase();
       const resolvedEmail = (rec.participantEmail || prof?.email || '').trim().toLowerCase();
-      const idKey = resolvedUsn || (rec.participantId || rec.id || '').trim().toUpperCase();
+      if (isAdminAccount({ email: resolvedEmail, participantId: rec.participantId, uid: prof?.uid, usn: resolvedUsn })) {
+        return;
+      }
+      const idKey = (!isSharedTestUsn(resolvedUsn) && resolvedUsn) || (rec.participantId || rec.id || '').trim().toUpperCase();
       const dedupKey = `${actKey}::${idKey}`;
       if (seen.has(dedupKey)) return;
 
@@ -182,7 +229,7 @@ export default function CertificateEmailsModal({
     });
 
     return Array.from(seen.values());
-  }, [regAttendance, unregAttendance, participantsMap, issuedCertsMap, origin, allActivities]);
+  }, [regAttendance, unregAttendance, participantsMap, issuedCertsMap, origin, allActivities, adminIdentifiers]);
 
   const winnerItems = useMemo(() => {
     const winMap = new Map();
@@ -197,6 +244,11 @@ export default function CertificateEmailsModal({
           email: c.participantEmail,
           name: c.participantName
         });
+        const resolvedUsn = (c.participantUsn || prof?.usn || '').trim().toUpperCase();
+        const resolvedEmail = (c.participantEmail || prof?.email || '').trim().toLowerCase();
+        if (isAdminAccount({ email: resolvedEmail, participantId: c.participantId, uid: prof?.uid, usn: resolvedUsn })) {
+          return;
+        }
         const act = getAct(c.activityId);
         const certId = c.certId || c.id;
         winMap.set(certId, {
@@ -204,8 +256,8 @@ export default function CertificateEmailsModal({
           recipientType: 'winner',
           participantId: c.participantId || certId,
           name: c.participantName || prof?.name || 'Winner',
-          usn: (c.participantUsn || prof?.usn || '').toUpperCase(),
-          email: c.participantEmail || prof?.email || '',
+          usn: resolvedUsn,
+          email: resolvedEmail,
           activityId: c.activityId || 'general',
           activityName: c.activityName || act?.name || c.activityId || 'IGNITE 2026',
           rank: c.rank || 1,
@@ -218,6 +270,7 @@ export default function CertificateEmailsModal({
       });
 
     customWinners.forEach((w) => {
+      if (isAdminAccount({ email: w.email, participantId: w.participantId, usn: w.usn })) return;
       winMap.set(w.certId, {
         ...w,
         isIssued: Boolean(issuedCertsMap[w.certId] || w.isIssued),
@@ -226,7 +279,7 @@ export default function CertificateEmailsModal({
     });
 
     return Array.from(winMap.values());
-  }, [issuedCertsMap, customWinners, participantsMap, origin, allActivities]);
+  }, [issuedCertsMap, customWinners, participantsMap, origin, allActivities, adminIdentifiers]);
 
   const coordinatorItems = useMemo(() => {
     const coordMap = new Map();
@@ -242,6 +295,9 @@ export default function CertificateEmailsModal({
         });
         const email = (r.email || prof?.email || '').trim().toLowerCase();
         const usn = (r.usn || prof?.usn || '').trim().toUpperCase();
+        if (isAdminAccount({ email, participantId: r.uid || r.id, uid: r.uid || prof?.uid, usn })) {
+          return;
+        }
         const name = (r.name || prof?.name || (email ? email.split('@')[0] : 'Coordinator')).trim();
         const act = getAct(r.activityId) || allActivities.find(a => a.name?.toLowerCase() === String(r.assignedEvent || '').toLowerCase());
         const keySeed = email || r.uid || r.id || name;
@@ -272,6 +328,7 @@ export default function CertificateEmailsModal({
       });
 
     customCoordinators.forEach((c) => {
+      if (isAdminAccount({ email: c.email, participantId: c.participantId, usn: c.usn })) return;
       coordMap.set(c.key, {
         ...c,
         isIssued: Boolean(issuedCertsMap[c.certId]),
@@ -280,7 +337,7 @@ export default function CertificateEmailsModal({
     });
 
     return Array.from(coordMap.values());
-  }, [rolesList, igniteCoordinatorsList, participantsMap, customCoordinators, issuedCertsMap, origin, allActivities]);
+  }, [rolesList, igniteCoordinatorsList, participantsMap, customCoordinators, issuedCertsMap, origin, allActivities, adminIdentifiers]);
 
   const currentList = useMemo(() => {
     const base =

@@ -61,49 +61,60 @@ export function useSharedTimer(activityId, defaultDurationSeconds = 60) {
     return () => unsubscribe();
   }, [activityId, defaultDurationSeconds]);
 
-  // 2. High-precision drift-free local countdown rendering loop
+  const lastShownSecRef = useRef(-1);
+
+  // 2. Drift-free local countdown updated once per displayed second (only while running)
   useEffect(() => {
-    let animId = null;
+    if (status !== 'running' || !timerDoc?.endsAt) {
+      return;
+    }
 
-    const tick = () => {
-      if (status === 'running' && timerDoc?.endsAt) {
-        const endsAtMs = timerDoc.endsAt.toMillis ? timerDoc.endsAt.toMillis() : timerDoc.endsAt;
-        const now = Date.now();
-        const diff = Math.max(0, endsAtMs - now);
+    const endsAtMs = timerDoc.endsAt.toMillis ? timerDoc.endsAt.toMillis() : timerDoc.endsAt;
 
-        setRemainingMs(diff);
+    const syncTick = () => {
+      const diff = Math.max(0, endsAtMs - Date.now());
+      const ceilSec = Math.ceil(diff / 1000);
 
-        // Sound cue at <= 10 seconds
-        if (diff <= 10000 && diff > 9000 && !warned10SecRef.current) {
-          warned10SecRef.current = true;
-          if (soundEnabled) playWarningBeep();
-        }
-
-        // Final buzzer cue at 0
-        if (diff <= 100 && !buzzerFiredRef.current) {
-          buzzerFiredRef.current = true;
-          if (soundEnabled) playTimesUpBuzzer();
-          setStatus('finished');
-        }
+      if (diff <= 10000 && diff > 9000 && !warned10SecRef.current) {
+        warned10SecRef.current = true;
+        if (soundEnabled) playWarningBeep();
       }
 
-      animId = requestAnimationFrame(tick);
+      if (diff <= 100 && !buzzerFiredRef.current) {
+        buzzerFiredRef.current = true;
+        if (soundEnabled) playTimesUpBuzzer();
+        lastShownSecRef.current = 0;
+        setRemainingMs(0);
+        setStatus('finished');
+        return true; // finished
+      }
+
+      if (ceilSec !== lastShownSecRef.current) {
+        lastShownSecRef.current = ceilSec;
+        setRemainingMs(diff);
+      }
+      return false;
     };
 
-    animId = requestAnimationFrame(tick);
+    lastShownSecRef.current = -1;
+    if (syncTick()) return;
 
-    return () => {
-      if (animId) cancelAnimationFrame(animId);
-    };
+    const intervalId = setInterval(() => {
+      if (syncTick()) {
+        clearInterval(intervalId);
+      }
+    }, 200);
+
+    return () => clearInterval(intervalId);
   }, [status, timerDoc, soundEnabled]);
 
-  // Reset audio flags when timer resets or starts
+  // Reset audio flags when timer resets or has > 12s remaining
   useEffect(() => {
     if (status === 'idle' || (status === 'running' && remainingMs > 12000)) {
       warned10SecRef.current = false;
       buzzerFiredRef.current = false;
     }
-  }, [status, remainingMs]);
+  }, [status, remainingMs > 12000]);
 
   // === ROOM COORDINATOR / ADMIN TIMER CONTROLS ===
 

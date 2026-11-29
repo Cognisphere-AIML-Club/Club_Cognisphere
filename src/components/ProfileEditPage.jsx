@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, Suspense } from 'react';
 import { createPortal } from 'react-dom';
 import {
   User,
@@ -44,7 +44,7 @@ import {
 import { validateUSN } from '../hooks/useParticipantProfile';
 import { subscribeToPassConfig, updatePassConfig } from '../services/passApprovalService';
 import { subscribeCertificateSettings, toggleCertificateRelease } from '../services/certificateService';
-import CertificateEmailsModal from './CertificateEmailsModal';
+const CertificateEmailsModal = React.lazy(() => import('./CertificateEmailsModal'));
 import { ACTIVITIES } from '../data/activities';
 import {
   subscribeToCoordinatorConfig,
@@ -506,18 +506,29 @@ export default function ProfileEditPage({
     return Array.from(mergedMap.values());
   }, [rolesFromDb, igniteCoordinatorsFromDb, participantsMap, activities]);
 
+  const syncedCoordKeysRef = useRef(new Set());
+
   // Auto-sync coordinator Name and USN directly from database if missing or not yet cached
   useEffect(() => {
     if (!effectiveIsAdmin || allCoordinators.length === 0) return;
 
+    let cancelled = false;
     allCoordinators.forEach(async (coord) => {
+      const coordKey = coord.uid || coord.email || coord.id;
+      if (!coordKey || syncedCoordKeysRef.current.has(coordKey)) return;
+
       // If already has both real name and USN, no need to query
       const isGenericName = !coord.name || coord.name === coord.email?.split('@')[0] || coord.name === coord.uid || coord.name === 'Coordinator';
-      if (!isGenericName && coord.usn) return;
+      if (!isGenericName && coord.usn) {
+        syncedCoordKeysRef.current.add(coordKey);
+        return;
+      }
+
+      syncedCoordKeysRef.current.add(coordKey);
 
       try {
         const details = await syncCoordinatorDetailsInDatabase(coord);
-        if (details && (details.name || details.usn)) {
+        if (!cancelled && details && (details.name || details.usn)) {
           setParticipantsMap(prev => ({
             ...prev,
             ...(details.uid ? { [details.uid]: details, [details.uid.toLowerCase()]: details } : {}),
@@ -529,6 +540,10 @@ export default function ProfileEditPage({
         console.warn('Coordinator details sync notice:', e);
       }
     });
+
+    return () => {
+      cancelled = true;
+    };
   }, [allCoordinators, effectiveIsAdmin]);
 
   // Helper to determine the active state of a coordinator ('coordinator' vs 'participant')
@@ -2534,12 +2549,14 @@ export default function ProfileEditPage({
       )}
 
       {/* Certificate Links & Official Email Studio Modal */}
-      {effectiveIsAdmin && (
-        <CertificateEmailsModal
-          isOpen={showEmailsModal}
-          onClose={() => setShowEmailsModal(false)}
-          activities={allActivities}
-        />
+      {effectiveIsAdmin && showEmailsModal && (
+        <Suspense fallback={null}>
+          <CertificateEmailsModal
+            isOpen={showEmailsModal}
+            onClose={() => setShowEmailsModal(false)}
+            activities={allActivities}
+          />
+        </Suspense>
       )}
     </div>
   );

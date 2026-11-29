@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, Suspense } from 'react';
 import {
   Sparkles,
   MapPin,
@@ -25,10 +25,10 @@ import {
   X,
   Loader2
 } from 'lucide-react';
-import { subscribeToUserPassRequests } from '../services/passApprovalService';
+import { subscribeToUserPassRequests, subscribeToPassConfig } from '../services/passApprovalService';
 import { useAnnouncements } from '../hooks/useAnnouncements';
-import AdminTimePicker from './AdminTimePicker';
-import AdminDatePicker from './AdminDatePicker';
+const AdminTimePicker = React.lazy(() => import('./AdminTimePicker'));
+const AdminDatePicker = React.lazy(() => import('./AdminDatePicker'));
 import { getActivityStatus } from '../utils/activityStatus';
 
 /**
@@ -298,11 +298,13 @@ function InlineActivityCardEditor({ activity, onSave, onCancel }) {
               <Calendar className="w-3 h-3 text-primary" />
               <span>Event Date</span>
             </label>
-            <AdminDatePicker
-              value={eventDate}
-              onChange={setEventDate}
-              label="Select Date"
-            />
+            <Suspense fallback={<div className="text-[11px] text-secondary py-2">Loading picker...</div>}>
+              <AdminDatePicker
+                value={eventDate}
+                onChange={setEventDate}
+                label="Select Date"
+              />
+            </Suspense>
           </div>
 
           <div>
@@ -356,12 +358,14 @@ function InlineActivityCardEditor({ activity, onSave, onCancel }) {
               {formattedTime}
             </span>
           </label>
-          <AdminTimePicker
-            startTime={startTime}
-            endTime={endTime}
-            onChangeStart={setStartTime}
-            onChangeEnd={setEndTime}
-          />
+          <Suspense fallback={<div className="text-[11px] text-secondary py-2">Loading picker...</div>}>
+            <AdminTimePicker
+              startTime={startTime}
+              endTime={endTime}
+              onChangeStart={setStartTime}
+              onChangeEnd={setEndTime}
+            />
+          </Suspense>
         </div>
       </div>
 
@@ -401,6 +405,7 @@ export default function EventLandingPage({
   const [showAnnouncementEditor, setShowAnnouncementEditor] = useState(false);
   const [editingAnnouncementId, setEditingAnnouncementId] = useState(null);
   const [userRequests, setUserRequests] = useState({});
+  const [passRegistrationsOpen, setPassRegistrationsOpen] = useState(false);
   const { announcements, postAnnouncement, editAnnouncement, removeAnnouncement, togglePinAnnouncement } = useAnnouncements();
   const competitionsHeadingRef = useRef(null);
   const longPressTimerRef = useRef(null);
@@ -424,6 +429,14 @@ export default function EventLandingPage({
       longPressTimerRef.current = null;
     }
   };
+
+  // Subscribe to global pass registration switch
+  useEffect(() => {
+    const unsubscribe = subscribeToPassConfig((cfg) => {
+      setPassRegistrationsOpen(Boolean(cfg?.passRegistrationsEnabled === true));
+    });
+    return () => unsubscribe();
+  }, []);
 
   // Subscribe to real-time pass approval statuses for this participant
   useEffect(() => {
@@ -491,7 +504,9 @@ export default function EventLandingPage({
               Events Hub
             </h1>
             <p className="text-xs sm:text-sm text-on-surface-variant leading-relaxed max-w-xl">
-              Technical and Non-Technical activities across different topics. Select any game below to view dedicated rules and request your participation pass.
+              {passRegistrationsOpen
+                ? 'Technical and Non-Technical activities across different topics. Select any game below to view dedicated rules and request your participation pass.'
+                : 'Technical and Non-Technical activities across different topics. Select any game below to view dedicated rules, schedules, and live updates.'}
             </p>
           </div>
 
@@ -613,18 +628,30 @@ export default function EventLandingPage({
                       {targetGame.name} in {targetGame.room}
                     </div>
                     <p className="text-xs text-on-surface-variant">
-                      You need an approved pass to enter this room.
+                      {passRegistrationsOpen
+                        ? 'You need an approved pass to enter this room.'
+                        : 'Pass registrations are currently closed by the organizers.'}
                     </p>
                   </div>
 
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => onSelectGame(targetGame)}
-                      className="py-2.5 px-4 bg-primary hover:bg-primary-container text-on-primary font-bold rounded-xl text-xs transition-all shadow-xs flex items-center gap-1.5 active:scale-95"
-                    >
-                      <span>Request Pass to Join</span>
-                      <ArrowRight className="w-3.5 h-3.5 text-on-primary" />
-                    </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {passRegistrationsOpen ? (
+                      <button
+                        onClick={() => onSelectGame(targetGame)}
+                        className="py-2.5 px-4 bg-primary hover:bg-primary-container text-on-primary font-bold rounded-xl text-xs transition-all shadow-xs flex items-center gap-1.5 active:scale-95"
+                      >
+                        <span>Request Pass to Join</span>
+                        <ArrowRight className="w-3.5 h-3.5 text-on-primary" />
+                      </button>
+                    ) : (
+                      <button
+                        onClick={() => onSelectGame(targetGame)}
+                        className="py-2.5 px-3 bg-surface-container hover:bg-surface-container-high border border-surface-container-high text-on-surface font-medium rounded-xl text-xs transition-all flex items-center gap-1"
+                      >
+                        <span>View Details</span>
+                        <ArrowRight className="w-3.5 h-3.5 text-secondary" />
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -641,7 +668,9 @@ export default function EventLandingPage({
                       You are not registered for any games yet
                     </div>
                     <p className="text-xs text-on-surface-variant">
-                      Explore the 5 activities below and request your participation pass for approval.
+                      {passRegistrationsOpen
+                        ? 'Explore the 5 activities below and request your participation pass for approval.'
+                        : 'Pass registrations are currently closed. Explore the 5 activities below for rules, schedules, and live updates.'}
                     </p>
                   </div>
 

@@ -45,8 +45,8 @@ export function buildCertificateEmail({
     const titleLabel = positionText.toLowerCase() === 'winner'
       ? 'Winner'
       : isRunnerUp
-      ? positionText
-      : `Winner (${positionText})`;
+        ? positionText
+        : `Winner (${positionText})`;
     subject = `IGNITE 2026 ${titleLabel} Certificate — ${cleanActivity}`;
     linkedInCertName = `IGNITE 2026 ${titleLabel} — ${cleanActivity}`;
     openingPara = `Congratulations on securing ${positionText} in ${cleanActivity} at IGNITE 2026, organized by the Cognisphere AI & ML Club at Sambhram Institute of Technology. We are pleased to issue your official achievement certificate.`;
@@ -59,7 +59,7 @@ export function buildCertificateEmail({
       : 'IGNITE 2026 event operations';
     subject = `IGNITE 2026 Coordinator Appreciation Certificate`;
     linkedInCertName = `IGNITE 2026 Event Coordinator — Cognisphere AI & ML Club`;
-    openingPara = `Thank you for your active presence, dedicated monitoring, and coordination of ${dutyText} during IGNITE 2026 at Sambhram Institute of Technology. Your support played a key role in running the event smoothly.`;
+    openingPara = `Thank you for your active presence, dedicated monitoring, and coordination during IGNITE 2026 at Sambhram Institute of Technology. Your support played a key role in running the event smoothly.`;
     milestonePara = `Your official Coordinator Appreciation Certificate has been issued and is available at the link below:`;
     shareBullet1 = `Open your verification link to view or share your coordination credential on LinkedIn.`;
     closingLine = `We truly appreciate your contribution to Cognisphere and the Department of AI & ML.`;

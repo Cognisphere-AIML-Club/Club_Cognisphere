@@ -195,6 +195,23 @@ function drawVerificationQrAndLink(ctx, { verifyUrl, canvasWidth = 3507 }) {
   ctx.restore();
 }
 
+let fontsLoadedPromise = null;
+
+function ensureCertificateFontsLoaded() {
+  if (fontsLoadedPromise) return fontsLoadedPromise;
+  if (typeof document === 'undefined' || !document.fonts) {
+    return Promise.resolve();
+  }
+  fontsLoadedPromise = Promise.all([
+    document.fonts.load('700 124px "Glacial Indifference"'),
+    document.fonts.load('italic 400 52px "Glacial Indifference"'),
+    document.fonts.load('italic 700 52px "Glacial Indifference"'),
+    document.fonts.load('400 20px "Glacial Indifference"'),
+    document.fonts.ready
+  ]).catch(() => {});
+  return fontsLoadedPromise;
+}
+
 /**
  * Generate high-resolution certificate data URL.
  * Renders WebP on page load for lightweight memory usage.
@@ -220,20 +237,8 @@ export async function generateCertificateDataUrl({
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
 
-  // 1. Ensure web fonts are rendered
-  if (typeof document !== 'undefined' && document.fonts) {
-    try {
-      await Promise.all([
-        document.fonts.load('700 124px "Glacial Indifference"'),
-        document.fonts.load('italic 400 52px "Glacial Indifference"'),
-        document.fonts.load('italic 700 52px "Glacial Indifference"'),
-        document.fonts.load('400 20px "Glacial Indifference"'),
-        document.fonts.ready
-      ]);
-    } catch {
-      // Continue even if font loading times out
-    }
-  }
+  // 1. Ensure web fonts are rendered (cached once per session)
+  await ensureCertificateFontsLoaded();
 
   // 2. Load and draw the certificate background
   const isCoordinatorCert = certType === 'coordinator';
@@ -336,9 +341,15 @@ export async function generateCertificateDataUrl({
   // 6. Verification QR Code (Centered) & Bottom Link
   drawVerificationQrAndLink(ctx, { verifyUrl, canvasWidth: width });
 
-  return format === 'image/webp'
+  const output = format === 'image/webp'
     ? canvas.toDataURL('image/webp', 0.88)
     : canvas.toDataURL('image/png');
+
+  // Release ~34MB raw bitmap buffer immediately instead of waiting for GC
+  canvas.width = 0;
+  canvas.height = 0;
+
+  return output;
 }
 
 /**

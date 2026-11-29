@@ -10,6 +10,7 @@ import {
   serverTimestamp 
 } from 'firebase/firestore';
 import { db } from '../firebase';
+import { isSharedTestUsn } from '../hooks/useParticipantProfile';
 
 /**
  * Deterministic short hash helper for email/name based IDs
@@ -39,15 +40,17 @@ export function buildCertificateId({
   }
   if (certType === 'coordinator') {
     const cleanUsn = (usn || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+    const useUsnSuffix = cleanUsn && !isSharedTestUsn(cleanUsn);
     const seed = (email || participantId || attendanceId || 'COORD').trim().toLowerCase();
-    const suffix = cleanUsn ? cleanUsn.slice(-6).padStart(6, '0') : shortStableHash(seed);
+    const suffix = useUsnSuffix ? cleanUsn.slice(-6).padStart(6, '0') : shortStableHash(seed);
     return `IGNITE26-COORD-${suffix}`;
   }
   const actCode = (activityId || 'EVT').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5) || 'EVT';
   if (certType === 'winner') {
     const cleanUsn = (usn || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+    const useUsnSuffix = cleanUsn && !isSharedTestUsn(cleanUsn);
     const seed = `${activityId}_${participantId || attendanceId || email || 'WIN'}`.trim().toLowerCase();
-    const suffix = cleanUsn ? cleanUsn.slice(-6).padStart(6, '0') : shortStableHash(seed);
+    const suffix = useUsnSuffix ? cleanUsn.slice(-6).padStart(6, '0') : shortStableHash(seed);
     return `IGNITE26-WIN-${actCode}-${suffix}`;
   }
   const rawId = attendanceId || participantId || usn || email || 'USER';
@@ -263,9 +266,9 @@ export function subscribeUserAttendance(userId, userUsn, callback) {
     }
   }
 
-  // 2. Query by participantUsn across both attendance & unregisteredParticipants (if available)
+  // 2. Query by participantUsn across both attendance & unregisteredParticipants (if available & not shared test USN)
   const cleanUsn = userUsn ? userUsn.trim().toUpperCase() : null;
-  if (cleanUsn) {
+  if (cleanUsn && !(userId && isSharedTestUsn(cleanUsn))) {
     ['attendance', 'unregisteredParticipants'].forEach((colName) => {
       try {
         const qUsn = query(
@@ -327,7 +330,7 @@ export function subscribeUserScores(userId, userUsn, callback) {
   }
 
   const cleanUsn = userUsn ? userUsn.trim().toUpperCase() : null;
-  if (cleanUsn) {
+  if (cleanUsn && !(userId && isSharedTestUsn(cleanUsn))) {
     try {
       const qUsn = query(collection(db, 'scores'), where('participantUsn', '==', cleanUsn));
       const unsub = onSnapshot(qUsn, (snap) => {
@@ -372,6 +375,7 @@ export async function fetchUserAttendance(userId, userUsn = null) {
 
     if (userUsn) {
       const cleanUsn = userUsn.trim().toUpperCase();
+      if (!(userId && isSharedTestUsn(cleanUsn))) {
       for (const colName of ['attendance', 'unregisteredParticipants']) {
         const q2 = query(
           collection(db, colName),
@@ -388,6 +392,7 @@ export async function fetchUserAttendance(userId, userUsn = null) {
             });
           }
         });
+      }
       }
     }
 
@@ -419,7 +424,7 @@ export async function fetchUserScores(userId, userUsn = null) {
       });
     }
 
-    if (userUsn) {
+    if (userUsn && !(userId && isSharedTestUsn(userUsn))) {
       const q2 = query(
         collection(db, 'scores'),
         where('participantUsn', '==', userUsn.trim().toUpperCase())
@@ -526,7 +531,9 @@ export function subscribeUserCoordinatorCertificates({ userId, userEmail, userUs
 
   if (cleanUid) attachQuery('participantId', cleanUid);
   if (cleanEmail) attachQuery('participantEmail', cleanEmail);
-  if (cleanUsn) attachQuery('participantUsn', cleanUsn);
+  if (cleanUsn && !((cleanUid || cleanEmail) && isSharedTestUsn(cleanUsn))) {
+    attachQuery('participantUsn', cleanUsn);
+  }
 
   return () => {
     unsubs.forEach((u) => {

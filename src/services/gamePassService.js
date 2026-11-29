@@ -10,6 +10,7 @@ import {
   serverTimestamp 
 } from 'firebase/firestore';
 import { db } from '../firebase';
+import { isSharedTestUsn } from '../hooks/useParticipantProfile';
 
 /**
  * Generate a unique QR ID for a specific USN and activity
@@ -34,9 +35,13 @@ export async function getOrGenerateGamePass({ activityId, usn, participantId, na
   }
 
   const cleanUsn = usn.trim().toUpperCase();
-  const mappingDocId = `${cleanUsn}_${activityId}`;
+  const mappingDocId = isSharedTestUsn(cleanUsn)
+    ? `${cleanUsn}_${participantId}_${activityId}`
+    : `${cleanUsn}_${activityId}`;
   const mappingRef = doc(db, 'activeGamePasses', mappingDocId);
-  const cacheKey = `club_games_pass_${cleanUsn}_${activityId}`;
+  const cacheKey = isSharedTestUsn(cleanUsn)
+    ? `club_games_pass_${cleanUsn}_${participantId}_${activityId}`
+    : `club_games_pass_${cleanUsn}_${activityId}`;
 
   // Read local cache first for instant offline responsiveness
   let cachedPass = null;
@@ -106,12 +111,15 @@ export async function getOrGenerateGamePass({ activityId, usn, participantId, na
 
   // Also query any other old passes for this USN + activityId and flag them as expired
   try {
-    const oldQuery = query(
-      collection(db, 'qrPasses'),
+    const queryConstraints = [
       where('usn', '==', cleanUsn),
       where('activityId', '==', activityId),
       where('status', '==', 'active')
-    );
+    ];
+    if (isSharedTestUsn(cleanUsn)) {
+      queryConstraints.push(where('participantId', '==', participantId));
+    }
+    const oldQuery = query(collection(db, 'qrPasses'), ...queryConstraints);
     const oldSnaps = await getDocs(oldQuery);
     const expirePromises = oldSnaps.docs.map((d) => 
       setDoc(doc(db, 'qrPasses', d.id), {

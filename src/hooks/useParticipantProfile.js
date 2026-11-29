@@ -2,9 +2,19 @@ import { useState, useEffect } from 'react';
 import { doc, onSnapshot, setDoc, getDoc, serverTimestamp } from 'firebase/firestore';
 import { db } from '../firebase';
 
+export const SHARED_TEST_USNS = new Set(['1ST24AI999']);
+
+export function isSharedTestUsn(rawUsn) {
+  if (!rawUsn) return false;
+  return SHARED_TEST_USNS.has(String(rawUsn).trim().toUpperCase());
+}
+
 export function validateUSN(rawUsn) {
   if (!rawUsn) return { valid: false, message: 'USN is required' };
   const usn = rawUsn.trim().toUpperCase();
+  if (isSharedTestUsn(usn)) {
+    return { valid: true, usn };
+  }
   if (usn.length !== 10) {
     return { valid: false, message: 'USN must be exactly 10 characters (e.g. 1ST24AI045)' };
   }
@@ -33,12 +43,14 @@ export function useParticipantProfile(user) {
       return;
     }
 
+    let isCancelled = false;
     setLoading(true);
     const docRef = doc(db, 'participants', user.uid);
 
     const unsubscribe = onSnapshot(
       docRef,
-      (snapshot) => {
+      async (snapshot) => {
+        if (isCancelled) return;
         if (snapshot.exists()) {
           const data = snapshot.data();
           const resolvedQrId = data.qrId || localStorage.getItem(`club_games_qr_id_${user.uid}`) || `qr_${user.uid.slice(0, 10)}`;
@@ -59,14 +71,13 @@ export function useParticipantProfile(user) {
           const hasUsn = Boolean(data.usn && validateUSN(data.usn).valid);
           const hasMobile = Boolean(data.mobile && data.mobile.trim().length === 10);
 
-          if (!hasName || !hasUsn || !hasMobile) {
-            setNeedsProfileCompletion(true);
-          } else {
-            setNeedsProfileCompletion(false);
-          }
+          setNeedsProfileCompletion(!hasName || !hasUsn || !hasMobile);
+          setLoading(false);
         } else {
-          // Document does not exist in 'participants', check fallback 'participents'
-          getDoc(doc(db, 'participents', user.uid)).then((altSnap) => {
+          // Document does not exist in 'participants', check fallback 'participents' before prompting modal
+          try {
+            const altSnap = await getDoc(doc(db, 'participents', user.uid));
+            if (isCancelled) return;
             if (altSnap.exists()) {
               const altData = altSnap.data();
               const altQrId = altData.qrId || localStorage.getItem(`club_games_qr_id_${user.uid}`) || `qr_${user.uid.slice(0, 10)}`;
@@ -81,10 +92,13 @@ export function useParticipantProfile(user) {
               const hasMobile = Boolean(altData.mobile && altData.mobile.trim().length === 10);
               setNeedsProfileCompletion(!hasName || !hasUsn || !hasMobile);
               setLoading(false);
+              return;
             }
-          }).catch(() => {});
+          } catch (_) {}
 
-          // Document does not exist yet
+          if (isCancelled) return;
+
+          // Document does not exist yet in either collection
           let existingQrId = null;
           try {
             existingQrId = localStorage.getItem(`club_games_qr_id_${user.uid}`);
@@ -111,8 +125,8 @@ export function useParticipantProfile(user) {
           });
 
           setNeedsProfileCompletion(true);
+          setLoading(false);
         }
-        setLoading(false);
       },
       (err) => {
         // Fallback for offline mode: load cached profile & qrId from localStorage
@@ -148,7 +162,10 @@ export function useParticipantProfile(user) {
       }
     );
 
-    return () => unsubscribe();
+    return () => {
+      isCancelled = true;
+      unsubscribe();
+    };
   }, [user]);
 
   const saveProfile = async ({ firstName, lastName, certificateName, gender, usn, mobile }) => {
@@ -169,6 +186,7 @@ export function useParticipantProfile(user) {
       throw new Error(usnCheck.message);
     }
     const targetUsn = usnCheck.usn;
+    const isTestUsn = isSharedTestUsn(targetUsn);
 
     // 1. LOCK CHECK FOR EXISTING LINKED USN:
     // Once an email is linked with a USN, it should not be changed.
@@ -179,25 +197,27 @@ export function useParticipantProfile(user) {
       }
     }
 
-    // 2. CHECK IF USN IS ALREADY REGISTERED TO ANOTHER ACCOUNT:
+    // 2. CHECK IF USN IS ALREADY REGISTERED TO ANOTHER ACCOUNT (skipped for shared tester/admin USN):
     const userEmail = (user.email || '').toLowerCase().trim();
     const registeredUsnRef = doc(db, 'registeredUsns', targetUsn);
-    try {
-      const registeredSnap = await getDoc(registeredUsnRef);
-      if (registeredSnap.exists()) {
-        const regData = registeredSnap.data();
-        if (regData.uid && regData.uid !== user.uid) {
-          const ownerEmail = regData.email
-            ? regData.email.replace(/^(.)(.*)(@.*)$/, '$1***$3')
-            : 'another account';
-          throw new Error(`USN ${targetUsn} is already linked to ${ownerEmail}. Once a USN is linked to an email, it cannot be transferred or reused.`);
+    if (!isTestUsn) {
+      try {
+        const registeredSnap = await getDoc(registeredUsnRef);
+        if (registeredSnap.exists()) {
+          const regData = registeredSnap.data();
+          if (regData.uid && regData.uid !== user.uid) {
+            const ownerEmail = regData.email
+              ? regData.email.replace(/^(.)(.*)(@.*)$/, '$1***$3')
+              : 'another account';
+            throw new Error(`USN ${targetUsn} is already linked to ${ownerEmail}. Once a USN is linked to an email, it cannot be transferred or reused.`);
+          }
         }
+      } catch (checkErr) {
+        if (checkErr.message?.includes('already linked')) {
+          throw checkErr;
+        }
+        console.warn('registeredUsns check notice:', checkErr);
       }
-    } catch (checkErr) {
-      if (checkErr.message?.includes('already linked')) {
-        throw checkErr;
-      }
-      console.warn('registeredUsns check notice:', checkErr);
     }
 
     const cleanMobile = (mobile || '').replace(/\D/g, '').slice(-10);
@@ -242,17 +262,19 @@ export function useParticipantProfile(user) {
       }));
     } catch (e) { }
 
-    // 3. Atomically register USN ownership lock in registeredUsns
-    try {
-      await setDoc(registeredUsnRef, {
-        usn: targetUsn,
-        uid: user.uid,
-        email: userEmail,
-        lockedAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      }, { merge: true });
-    } catch (regErr) {
-      console.warn('USN registration lock write notice:', regErr);
+    // 3. Atomically register USN ownership lock in registeredUsns (skipped for shared tester/admin USN)
+    if (!isTestUsn) {
+      try {
+        await setDoc(registeredUsnRef, {
+          usn: targetUsn,
+          uid: user.uid,
+          email: userEmail,
+          lockedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }, { merge: true });
+      } catch (regErr) {
+        console.warn('USN registration lock write notice:', regErr);
+      }
     }
 
     // Save both participant and public pass

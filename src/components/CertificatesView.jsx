@@ -40,12 +40,24 @@ import { ACTIVITIES } from '../data/activities';
 /**
  * Individual Certificate Item Card
  */
-function CertificateCard({ item, participantName, user, profile }) {
+function CertificateCard({
+  item,
+  cardKey,
+  participantName,
+  user,
+  profile,
+  canRenderPreview = true,
+  onPreviewSettled
+}) {
   const [previewUrl, setPreviewUrl] = useState(null);
+  const [previewError, setPreviewError] = useState(false);
   const [pngDataUrl, setPngDataUrl] = useState(null);
   const [downloading, setDownloading] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
   const [copied, setCopied] = useState(false);
+  const renderedSignatureRef = React.useRef('');
+  const onPreviewSettledRef = React.useRef(onPreviewSettled);
+  onPreviewSettledRef.current = onPreviewSettled;
 
   const certType = item.certType || 'participation';
   const isCoordinatorCert = certType === 'coordinator';
@@ -66,28 +78,9 @@ function CertificateCard({ item, participantName, user, profile }) {
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const verifyUrl = `${origin}/verify?id=${certId}`;
 
+  // Record lightweight issuance metadata without blocking batched canvas rendering
   useEffect(() => {
-    let isMounted = true;
-
-    // Fast lightweight WebP preview on page load (0 heavy memory, does not load original image)
-    generateCertificateDataUrl({
-      participantName: participantName || 'Participant',
-      certType,
-      activityId: item.activity.id,
-      activityName: item.activity.name,
-      eventDate: item.activity.eventDate || '',
-      certificateId: certId,
-      verifyUrl,
-      format: 'image/webp',
-      useOriginalTemplate: false
-    }).then(url => {
-      if (isMounted) setPreviewUrl(url);
-    }).catch(err => {
-      console.warn('Certificate preview generation failed:', err);
-    });
-
-    // Save lightweight verification record to Firestore without calling heavy server scripts
-    if (user?.uid && !item.coordRecord) {
+    if (user?.uid && !item.coordRecord && !item.isPreview) {
       recordCertificateIssuance({
         certId,
         certType,
@@ -100,9 +93,45 @@ function CertificateCard({ item, participantName, user, profile }) {
         verifyUrl
       });
     }
+  }, [item, participantName, certType, certId, verifyUrl, user?.uid, user?.email, profile?.email, profile?.usn]);
+
+  // Render lightweight WebP preview only when this card's 2-at-a-time batch slot is unlocked
+  useEffect(() => {
+    if (!canRenderPreview) return;
+
+    const signature = `${participantName || 'Participant'}::${certType}::${item.activity.id}::${certId}::${verifyUrl}`;
+    if (renderedSignatureRef.current === signature) {
+      onPreviewSettledRef.current?.(cardKey);
+      return;
+    }
+
+    let isMounted = true;
+    setPreviewError(false);
+
+    generateCertificateDataUrl({
+      participantName: participantName || 'Participant',
+      certType,
+      activityId: item.activity.id,
+      activityName: item.activity.name,
+      eventDate: item.activity.eventDate || '',
+      certificateId: certId,
+      verifyUrl,
+      format: 'image/webp',
+      useOriginalTemplate: false
+    }).then(url => {
+      if (isMounted) {
+        renderedSignatureRef.current = signature;
+        setPreviewUrl(url);
+      }
+    }).catch(err => {
+      console.warn('Certificate preview generation failed:', err);
+      if (isMounted) setPreviewError(true);
+    }).finally(() => {
+      onPreviewSettledRef.current?.(cardKey);
+    });
 
     return () => { isMounted = false; };
-  }, [item, participantName, certType, certId, verifyUrl, user?.uid, user?.email, profile?.email, profile?.usn]);
+  }, [canRenderPreview, cardKey, item, participantName, certType, certId, verifyUrl]);
 
   // Render original high-resolution PNG on-demand only when downloading or exporting PDF
   const getOrRenderOriginalPng = async () => {
@@ -253,7 +282,7 @@ function CertificateCard({ item, participantName, user, profile }) {
         </div>
       </div>
 
-      {/* Visual Canvas Preview Frame (WebP loaded on page load) */}
+      {/* Visual Canvas Preview Frame (WebP loaded in batches of 2) */}
       {previewUrl ? (
         <div className="relative rounded-2xl overflow-hidden border border-surface-container bg-surface-container-low shadow-inner group">
           <img
@@ -265,8 +294,14 @@ function CertificateCard({ item, participantName, user, profile }) {
       ) : (
         <div className="w-full aspect-[16/10] bg-surface-container-low rounded-2xl border border-surface-container flex items-center justify-center">
           <div className="flex items-center gap-2 text-xs text-secondary">
-            <Loader2 className="w-4 h-4 animate-spin text-primary" />
-            <span>Loading certificate preview...</span>
+            {previewError ? (
+              <span>Preview unavailable — use Download PNG/PDF above</span>
+            ) : (
+              <>
+                <Loader2 className={`w-4 h-4 text-primary ${canRenderPreview ? 'animate-spin' : 'opacity-60'}`} />
+                <span>{canRenderPreview ? 'Loading certificate preview...' : 'Queued to load preview...'}</span>
+              </>
+            )}
           </div>
         </div>
       )}
@@ -454,7 +489,7 @@ export default function CertificatesView({
       });
     });
 
-    if (isCoordinator && list.length === 0 && user?.uid) {
+    if ((isCoordinator || isAdmin) && list.length === 0 && user?.uid) {
       const cid = buildCertificateId({
         certType: 'coordinator',
         email: user?.email || profile?.email || roleData?.email || '',
@@ -478,12 +513,13 @@ export default function CertificatesView({
           timestamp: null
         },
         scoreData: null,
-        coordRecord: null
+        coordRecord: null,
+        isPreview: Boolean(isAdmin && !isCoordinator)
       });
     }
 
     return list;
-  }, [coordinatorCerts, isCoordinator, user?.uid, user?.email, profile?.email, profile?.usn, roleData]);
+  }, [coordinatorCerts, isCoordinator, isAdmin, user?.uid, user?.email, profile?.email, profile?.usn, roleData]);
 
   // Quick self-check-in helper for Admin / Staff testing
   const handleTestSelfCheckIn = async () => {
@@ -509,14 +545,82 @@ export default function CertificatesView({
 
   const isEnabled = Boolean(settings.enabled);
   const canPreview = Boolean(isAdmin);
+
+  // Admins see both their Coordinator certificate and Participation certificates for all events
+  const adminAllEventCards = React.useMemo(() => {
+    if (!canPreview) return attendedItems;
+
+    const attendedById = new Map();
+    attendedItems.forEach((item) => {
+      const id = String(item.activity?.id || '').trim().toLowerCase();
+      if (id && !attendedById.has(id)) attendedById.set(id, item);
+    });
+
+    const cards = allActivities.map((act) => {
+      const id = String(act.id || '').trim().toLowerCase();
+      if (attendedById.has(id)) {
+        const existing = attendedById.get(id);
+        attendedById.delete(id);
+        return existing;
+      }
+      return {
+        certType: 'participation',
+        activity: act,
+        attendance: {
+          id: `admin_preview_${act.id}`,
+          participantId: user?.uid || 'admin',
+          timestamp: null
+        },
+        scoreData: null,
+        isPreview: true
+      };
+    });
+
+    attendedById.forEach((extra) => cards.push(extra));
+    return cards;
+  }, [canPreview, allActivities, attendedItems, user?.uid]);
+
   const visibleCoordinatorCards = (isEnabled || canPreview || isCoordinator || coordinatorCards.length > 0)
     ? coordinatorCards
     : [];
-  const visibleParticipantCards = (isEnabled || canPreview) ? attendedItems : [];
+  const visibleParticipantCards = canPreview
+    ? adminAllEventCards
+    : (isEnabled ? attendedItems : []);
   const displayCards = [...visibleCoordinatorCards, ...visibleParticipantCards];
 
   // Strictly prioritize certificateName from profile editing, fallback to name, user displayName
   const participantName = profile?.certificateName || profile?.name || user?.displayName || 'Participant';
+
+  // Render certificates in sequential batches of 2: wait until both cards in a batch finish before starting the next 2
+  const PREVIEW_BATCH_SIZE = 2;
+  const [settledPreviewKeys, setSettledPreviewKeys] = useState(() => new Set());
+
+  useEffect(() => {
+    setSettledPreviewKeys(new Set());
+  }, [participantName]);
+
+  const handleCardPreviewSettled = React.useCallback((cardKey) => {
+    if (!cardKey) return;
+    setSettledPreviewKeys((prev) => {
+      if (prev.has(cardKey)) return prev;
+      const next = new Set(prev);
+      next.add(cardKey);
+      return next;
+    });
+  }, []);
+
+  const getCardKey = (item) => item.certId || item.attendance?.id || item.activity?.id;
+
+  const unlockedPreviewCount = React.useMemo(() => {
+    for (let i = 0; i < displayCards.length; i += PREVIEW_BATCH_SIZE) {
+      const batch = displayCards.slice(i, i + PREVIEW_BATCH_SIZE);
+      const batchComplete = batch.every((card) => settledPreviewKeys.has(getCardKey(card)));
+      if (!batchComplete) {
+        return Math.min(i + PREVIEW_BATCH_SIZE, displayCards.length);
+      }
+    }
+    return displayCards.length;
+  }, [displayCards, settledPreviewKeys]);
 
   return (
     <div className="space-y-6 max-w-4xl mx-auto w-full animate-fadeIn">
@@ -572,15 +676,21 @@ export default function CertificatesView({
             </div>
           ) : displayCards.length > 0 ? (
             <div className="space-y-6">
-              {displayCards.map((item) => (
-                <CertificateCard
-                  key={item.certId || item.attendance.id}
-                  item={item}
-                  participantName={participantName}
-                  user={user}
-                  profile={profile}
-                />
-              ))}
+              {displayCards.map((item, idx) => {
+                const cardKey = getCardKey(item);
+                return (
+                  <CertificateCard
+                    key={cardKey}
+                    cardKey={cardKey}
+                    item={item}
+                    participantName={participantName}
+                    user={user}
+                    profile={profile}
+                    canRenderPreview={idx < unlockedPreviewCount}
+                    onPreviewSettled={handleCardPreviewSettled}
+                  />
+                );
+              })}
             </div>
           ) : (
             /* No Attendance Logged */

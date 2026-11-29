@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, Suspense } from 'react';
 import {
   ArrowLeft,
   MapPin,
@@ -30,10 +30,10 @@ import {
   Swords,
   ScrollText
 } from 'lucide-react';
-import { requestGamePass, subscribeToUserPassRequests, subscribeToPassConfig } from '../services/passApprovalService';
+import { subscribeToPassConfig } from '../services/passApprovalService';
 import { GAME_GUIDES } from '../data/gameGuides';
-import AdminTimePicker from './AdminTimePicker';
-import AdminDatePicker from './AdminDatePicker';
+const AdminTimePicker = React.lazy(() => import('./AdminTimePicker'));
+const AdminDatePicker = React.lazy(() => import('./AdminDatePicker'));
 import { useActivityStatus } from '../utils/activityStatus';
 
 /**
@@ -195,11 +195,13 @@ function InlineGameDetailPageEditor({ activity, onSave, onCancel }) {
             <Calendar className="w-3.5 h-3.5 text-primary" />
             <span>Event Date</span>
           </label>
-          <AdminDatePicker
-            value={eventDate}
-            onChange={setEventDate}
-            label="Select Date"
-          />
+          <Suspense fallback={<div className="text-[11px] text-secondary py-2">Loading picker...</div>}>
+            <AdminDatePicker
+              value={eventDate}
+              onChange={setEventDate}
+              label="Select Date"
+            />
+          </Suspense>
         </div>
 
         <div>
@@ -253,12 +255,14 @@ function InlineGameDetailPageEditor({ activity, onSave, onCancel }) {
             {formattedTime}
           </span>
         </label>
-        <AdminTimePicker
-          startTime={startTime}
-          endTime={endTime}
-          onChangeStart={setStartTime}
-          onChangeEnd={setEndTime}
-        />
+        <Suspense fallback={<div className="text-[11px] text-secondary py-2">Loading picker...</div>}>
+          <AdminTimePicker
+            startTime={startTime}
+            endTime={endTime}
+            onChangeStart={setStartTime}
+            onChangeEnd={setEndTime}
+          />
+        </Suspense>
       </div>
 
       <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-surface-container">
@@ -301,9 +305,7 @@ export default function GameDetailPage({
   showLeaderboard = true
 }) {
   const [editing, setEditing] = useState(false);
-  const [userRequests, setUserRequests] = useState({});
   const [passRegistrationsOpen, setPassRegistrationsOpen] = useState(false);
-  const [requesting, setRequesting] = useState(false);
 
   // Subscribe to global pass registration toggle
   useEffect(() => {
@@ -313,42 +315,10 @@ export default function GameDetailPage({
     return () => unsubscribe();
   }, []);
 
-  // Subscribe to participant's pass requests
-  useEffect(() => {
-    if (!user?.uid) return;
-    const unsubscribe = subscribeToUserPassRequests(user.uid, (map) => {
-      setUserRequests(map);
-    });
-    return () => unsubscribe();
-  }, [user?.uid]);
-
   if (!activity) return null;
 
   // Retrieve comprehensive guide data
   const guide = activity.guide || GAME_GUIDES[activity.id] || null;
-
-  const request = userRequests[activity.id];
-  // Coordinators have NO testing bypass modes: only genuinely approved passes are approved
-  const isApproved = Boolean(request?.status === 'approved' || (isAdmin && !isCoordinator));
-  const isPending = request?.status === 'pending';
-  const isRejected = request?.status === 'rejected';
-
-  const handleRequestPass = async () => {
-    if (!user || !profile) return;
-    try {
-      setRequesting(true);
-      await requestGamePass({
-        activityId: activity.id,
-        participantId: user.uid,
-        participantName: profile.name || user.displayName || 'Participant',
-        participantUsn: profile.usn || '',
-      });
-    } catch (err) {
-      alert(err.message || 'Failed to submit pass request');
-    } finally {
-      setRequesting(false);
-    }
-  };
 
   const scheduleList = activity.scheduleTimeline || [];
 
@@ -456,56 +426,8 @@ export default function GameDetailPage({
             </div>
           </div>
 
-          {/* Request / Approved Pass Action Box */}
-          {user && (
-            <div className="pt-2">
-              {isApproved ? (
-                <button
-                  onClick={() => onOpenPass(activity.id)}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 bg-primary hover:bg-primary-container text-on-primary font-bold rounded-2xl text-xs sm:text-sm transition-all shadow-xs active:scale-[0.99]"
-                >
-                  <QrCode className="w-4 h-4" />
-                  <span>Pass Approved • Open QR Code for {activity.room}</span>
-                </button>
-              ) : isPending ? (
-                <div className="inline-flex items-center gap-2 px-4 py-2.5 bg-surface-container border border-surface-container-high rounded-2xl text-xs text-primary font-semibold">
-                  <Clock className="w-4 h-4 text-primary animate-pulse" />
-                  <span>Request Pending Review by Room Coordinator or Admin</span>
-                </div>
-              ) : isRejected ? (
-                <div className="inline-flex items-center gap-2 px-4 py-2.5 bg-error-container border border-error/30 rounded-2xl text-xs text-on-error-container font-semibold">
-                  <AlertCircle className="w-4 h-4 text-error" />
-                  <span>Entry Not Approved for this Competition</span>
-                </div>
-              ) : !passRegistrationsOpen ? (
-                <div className="inline-flex items-center gap-2 px-4 py-2.5 bg-surface-container border border-surface-container-high rounded-2xl text-xs text-secondary font-semibold">
-                  <AlertCircle className="w-4 h-4 text-secondary" />
-                  <span>Pass Registrations Closed</span>
-                </div>
-              ) : (
-                <button
-                  onClick={handleRequestPass}
-                  disabled={requesting}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 bg-primary hover:bg-primary-container disabled:opacity-50 text-on-primary font-bold rounded-2xl text-xs sm:text-sm transition-all shadow-xs active:scale-[0.99]"
-                >
-                  {requesting ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>Sending Request...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Send className="w-4 h-4" />
-                      <span>Request Pass to Participate in {activity.name}</span>
-                    </>
-                  )}
-                </button>
-              )}
-            </div>
-          )}
-
-          {/* Prompt when not signed in */}
-          {!user && (
+          {/* Prompt when not signed in (only shown if registrations are open) */}
+          {!user && passRegistrationsOpen && (
             <div className="pt-2">
               <button
                 onClick={onSignIn}

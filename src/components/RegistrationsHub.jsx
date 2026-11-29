@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, Suspense } from 'react';
 import { createPortal } from 'react-dom';
 import { ACTIVITIES, getActivityById } from '../data/activities';
 import { 
@@ -61,7 +61,7 @@ import {
   useSheetsBatchSync
 } from '../services/sheetsBatchSyncService';
 import { pushBulkParticipantsToGoogleSheet } from '../services/googleSheetsService';
-import CertificateEmailsModal from './CertificateEmailsModal';
+const CertificateEmailsModal = React.lazy(() => import('./CertificateEmailsModal'));
 
 // Format scan timestamp for display
 function formatAttendanceTime(timestamp) {
@@ -2001,12 +2001,14 @@ export default function RegistrationsHub({
       )}
 
       {/* Certificate Links & Official Email Studio Modal */}
-      {effectiveIsStaff && (
-        <CertificateEmailsModal
-          isOpen={showEmailsModal}
-          onClose={() => setShowEmailsModal(false)}
-          activities={allActivities}
-        />
+      {effectiveIsStaff && showEmailsModal && (
+        <Suspense fallback={null}>
+          <CertificateEmailsModal
+            isOpen={showEmailsModal}
+            onClose={() => setShowEmailsModal(false)}
+            activities={allActivities}
+          />
+        </Suspense>
       )}
     </>
   );

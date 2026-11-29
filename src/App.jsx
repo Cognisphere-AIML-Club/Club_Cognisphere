@@ -1,22 +1,10 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, Suspense, lazy } from 'react';
 import { useAuth } from './contexts/AuthContext';
 import { useParticipantProfile } from './hooks/useParticipantProfile';
 import { useActivities } from './hooks/useActivities';
-import RegistrationModal from './components/RegistrationModal';
-import ParticipantPass from './components/ParticipantPass';
-import CoordinatorScanner from './components/CoordinatorScanner';
-import EventLandingPage from './components/EventLandingPage';
-import GameDetailPage from './components/GameDetailPage';
-import TimersHub from './components/TimersHub';
-import BigScreenView from './components/BigScreenView';
-import CertificatesView from './components/CertificatesView';
-import CertificateVerificationView from './components/CertificateVerificationView';
 import ClubHomePage from './components/ClubHomePage';
-import RegistrationsHub from './components/RegistrationsHub';
 import LogoutConfirmModal from './components/LogoutConfirmModal';
 import LeaveSiteConfirmModal from './components/LeaveSiteConfirmModal';
-import ProfileEditPage from './components/ProfileEditPage';
-import LeaderboardPage from './components/LeaderboardPage';
 import { SidebarNav } from './components/SidebarNav';
 import MobileDrawerNav from './components/MobileDrawerNav';
 import { InstallAppPrompt } from './components/InstallAppPrompt';
@@ -24,6 +12,31 @@ import { subscribeToPassConfig } from './services/passApprovalService';
 import { subscribeToCoordinatorConfig, getCachedCoordinatorConfig } from './services/coordinatorConfigService';
 import { MenuIcon } from './components/AnimatedIcons';
 import { ThemeToggleButton } from './components/ThemeToggleButton';
+
+// Code-split heavy tabs, admin/staff tools, QR scanner (html5-qrcode), PDF export (jspdf), and MUI editors
+const RegistrationModal = lazy(() => import('./components/RegistrationModal'));
+const ParticipantPass = lazy(() => import('./components/ParticipantPass'));
+const CoordinatorScanner = lazy(() => import('./components/CoordinatorScanner'));
+const EventLandingPage = lazy(() => import('./components/EventLandingPage'));
+const GameDetailPage = lazy(() => import('./components/GameDetailPage'));
+const TimersHub = lazy(() => import('./components/TimersHub'));
+const BigScreenView = lazy(() => import('./components/BigScreenView'));
+const CertificatesView = lazy(() => import('./components/CertificatesView'));
+const CertificateVerificationView = lazy(() => import('./components/CertificateVerificationView'));
+const RegistrationsHub = lazy(() => import('./components/RegistrationsHub'));
+const ProfileEditPage = lazy(() => import('./components/ProfileEditPage'));
+const LeaderboardPage = lazy(() => import('./components/LeaderboardPage'));
+
+function PageLoaderFallback() {
+  return (
+    <div className="min-h-[45vh] flex items-center justify-center">
+      <div className="flex items-center gap-2.5 text-xs font-semibold text-secondary bg-surface-container-lowest border border-surface-container px-4 py-2.5 rounded-2xl shadow-xs">
+        <span className="w-4 h-4 rounded-full border-2 border-primary border-t-transparent animate-spin" />
+        <span>Loading view...</span>
+      </div>
+    </div>
+  );
+}
 import {
   ShieldCheck,
   LogOut,
@@ -853,15 +866,17 @@ export default function App() {
   // Always renders in crisp, high-contrast projector Light Mode
   if (showBigScreen && effectiveIsStaff) {
     return (
-      <BigScreenView
-        activities={activities}
-        onExit={handleExitBigScreen}
-        initialMode={bigScreenMode}
-        initialActivityId={effectiveIsAdmin ? bigScreenActivityId : (coordinatorAssignedActivityId || bigScreenActivityId)}
-        showLeaderboard={showLeaderboard}
-        isAdmin={effectiveIsAdmin}
-        assignedActivityId={coordinatorAssignedActivityId}
-      />
+      <Suspense fallback={<PageLoaderFallback />}>
+        <BigScreenView
+          activities={activities}
+          onExit={handleExitBigScreen}
+          initialMode={bigScreenMode}
+          initialActivityId={effectiveIsAdmin ? bigScreenActivityId : (coordinatorAssignedActivityId || bigScreenActivityId)}
+          showLeaderboard={showLeaderboard}
+          isAdmin={effectiveIsAdmin}
+          assignedActivityId={coordinatorAssignedActivityId}
+        />
+      </Suspense>
     );
   }
 
@@ -1031,6 +1046,7 @@ export default function App() {
 
           {/* Hardware-Accelerated Navigation Stage & Page Layers (Safari Compositor Stack) */}
           <div className="nav-layer-stage">
+            <Suspense fallback={<PageLoaderFallback />}>
             <div className="nav-page-layer" key={(showVerifyView || verifyCertId) ? `verify_${verifyCertId || 'search'}` : `layer_${stackIndex}_${activeTab}_${selectedGame?.id || 'main'}`}>
               {/* Public Certificate Verification View */}
               {(showVerifyView || verifyCertId) ? (
@@ -1234,19 +1250,22 @@ export default function App() {
             </>
           )}
         </div>
+            </Suspense>
       </div>
 
           {/* Registration Modal: collects Name, verified USN, and Mobile with red error focus & text */}
-          {user && (
-            <RegistrationModal
-              isOpen={needsProfileCompletion || showEditProfile}
-              initialProfile={profile}
-              onClose={!needsProfileCompletion ? () => setShowEditProfile(false) : undefined}
-              onSubmit={async (details) => {
-                await saveProfile(details);
-                setShowEditProfile(false);
-              }}
-            />
+          {user && (needsProfileCompletion || showEditProfile) && (
+            <Suspense fallback={null}>
+              <RegistrationModal
+                isOpen={needsProfileCompletion || showEditProfile}
+                initialProfile={profile}
+                onClose={!needsProfileCompletion ? () => setShowEditProfile(false) : undefined}
+                onSubmit={async (details) => {
+                  await saveProfile(details);
+                  setShowEditProfile(false);
+                }}
+              />
+            </Suspense>
           )}
 
           {/* Logout Confirmation Dialog: prevents accidental immediate sign-out */}
