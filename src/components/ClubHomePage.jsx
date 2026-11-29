@@ -129,7 +129,7 @@ export default function ClubHomePage({
   const [openFaq, setOpenFaq] = useState(null);
   const [emailCopied, setEmailCopied] = useState(false);
   const [deviceLinks, setDeviceLinks] = useState({
-    email: 'mailto:cognisphere.club@gmail.com?subject=Inquiry%20-%20Cognisphere%20AIML%20Club',
+    email: 'mailto:cognisphere.aiml@gmail.com?subject=Inquiry%20-%20Cognisphere%20AIML%20Club',
     instagram: 'https://instagram.com/cognisphereaiml',
     github: 'https://github.com/Cognisphere-AIML-Club',
     youtubeVideo: 'https://www.youtube.com/watch?v=ScMzIvxBSi4',
@@ -504,7 +504,7 @@ export default function ClubHomePage({
               </div>
               <div className="truncate">
                 <span className="text-[11px] font-bold text-secondary uppercase tracking-wider block">Email Support</span>
-                <span className="text-xs font-bold text-on-surface truncate block select-all">cognisphere.club@gmail.com</span>
+                <span className="text-xs font-bold text-on-surface truncate block select-all">cognisphere.aiml@gmail.com</span>
               </div>
             </div>
             <div className="pt-2 border-t border-surface-container/60 flex items-center justify-between gap-2">
