@@ -284,53 +284,103 @@ export default function CertificateEmailsModal({
   const coordinatorItems = useMemo(() => {
     const coordMap = new Map();
 
-    [...rolesList, ...igniteCoordinatorsList]
-      .filter(r => r.role === 'coordinator' || r.baseRole === 'coordinator')
-      .forEach((r) => {
+    const fixedCoords = rolesList.filter((r) => {
+      const roleVal = String(r.role || '').trim().toLowerCase();
+      const baseRoleVal = String(r.baseRole || '').trim().toLowerCase();
+      return roleVal === 'coordinator' || baseRoleVal === 'coordinator';
+    });
+
+    const igniteCoords = igniteCoordinatorsList.filter((r) => {
+      const roleVal = String(r.role || '').trim().toLowerCase();
+      return roleVal !== 'admin';
+    });
+
+    [...fixedCoords, ...igniteCoords].forEach((r) => {
+      const prof = lookupParticipantProfile(participantsMap, {
+        participantId: r.uid,
+        usn: r.usn,
+        email: r.email,
+        name: r.name
+      });
+      const email = (r.email || prof?.email || '').trim().toLowerCase();
+      const usn = (r.usn || prof?.usn || '').trim().toUpperCase();
+      if (isAdminAccount({ email, participantId: r.uid || r.id, uid: r.uid || prof?.uid, usn })) {
+        return;
+      }
+      const name = (r.name || prof?.name || (email ? email.split('@')[0] : 'Coordinator')).trim();
+      const act = getAct(r.activityId) || allActivities.find(a => a.name?.toLowerCase() === String(r.assignedEvent || '').toLowerCase());
+      const keySeed = email || r.uid || r.id || name;
+
+      const certId = buildCertificateId({
+        certType: 'coordinator',
+        email,
+        usn,
+        participantId: r.uid || r.id || name
+      });
+
+      coordMap.set(keySeed, {
+        key: `coord_${keySeed}`,
+        source: r.source || 'igniteCoordinators',
+        recipientType: 'coordinator',
+        participantId: r.uid || r.id || `coord_${certId}`,
+        name,
+        usn,
+        email,
+        activityId: act?.id || r.activityId || 'coordinator',
+        activityName: (act?.name || r.assignedEvent || 'Event Coordination & Monitoring')
+          .replace(/\s*\(\s*Room\b[^)]*\)/gi, '')
+          .trim(),
+        certId,
+        verifyUrl: `${origin}/verify?id=${encodeURIComponent(certId)}`,
+        isIssued: Boolean(issuedCertsMap[certId]),
+        isSent: Boolean(issuedCertsMap[certId]?.emailSentAt)
+      });
+    });
+
+    // Fallback: include any issued coordinator certificates from Firestore registry not yet in coordMap
+    Object.values(issuedCertsMap)
+      .filter((c) => String(c.certType || '').trim().toLowerCase() === 'coordinator')
+      .forEach((c) => {
         const prof = lookupParticipantProfile(participantsMap, {
-          participantId: r.uid,
-          usn: r.usn,
-          email: r.email,
-          name: r.name
+          participantId: c.participantId,
+          usn: c.participantUsn,
+          email: c.participantEmail,
+          name: c.participantName
         });
-        const email = (r.email || prof?.email || '').trim().toLowerCase();
-        const usn = (r.usn || prof?.usn || '').trim().toUpperCase();
-        if (isAdminAccount({ email, participantId: r.uid || r.id, uid: r.uid || prof?.uid, usn })) {
+        const email = (c.participantEmail || prof?.email || '').trim().toLowerCase();
+        const usn = (c.participantUsn || prof?.usn || '').trim().toUpperCase();
+        if (isAdminAccount({ email, participantId: c.participantId, uid: prof?.uid, usn })) {
           return;
         }
-        const name = (r.name || prof?.name || (email ? email.split('@')[0] : 'Coordinator')).trim();
-        const act = getAct(r.activityId) || allActivities.find(a => a.name?.toLowerCase() === String(r.assignedEvent || '').toLowerCase());
-        const keySeed = email || r.uid || r.id || name;
+        const name = (c.participantName || prof?.name || (email ? email.split('@')[0] : 'Coordinator')).trim();
+        const certId = c.certId || c.id;
+        const keySeed = email || c.participantId || certId || name;
+        if (coordMap.has(keySeed)) return;
 
-        const certId = buildCertificateId({
-          certType: 'coordinator',
-          email,
-          usn,
-          participantId: r.uid || r.id || name
-        });
-
+        const act = getAct(c.activityId);
         coordMap.set(keySeed, {
           key: `coord_${keySeed}`,
-          source: r.source || 'igniteCoordinators',
+          source: 'igniteCoordinators',
           recipientType: 'coordinator',
-          participantId: r.uid || r.id || `coord_${certId}`,
+          participantId: c.participantId || `coord_${certId}`,
           name,
           usn,
           email,
-          activityId: act?.id || r.activityId || 'coordinator',
-          activityName: (act?.name || r.assignedEvent || 'Event Coordination & Monitoring')
+          activityId: act?.id || c.activityId || 'coordinator',
+          activityName: (c.activityName || act?.name || 'Event Coordination & Monitoring')
             .replace(/\s*\(\s*Room\b[^)]*\)/gi, '')
             .trim(),
           certId,
-          verifyUrl: `${origin}/verify?id=${encodeURIComponent(certId)}`,
-          isIssued: Boolean(issuedCertsMap[certId]),
-          isSent: Boolean(issuedCertsMap[certId]?.emailSentAt)
+          verifyUrl: c.verifyUrl || `${origin}/verify?id=${encodeURIComponent(certId)}`,
+          isIssued: true,
+          isSent: Boolean(c.emailSentAt)
         });
       });
 
     customCoordinators.forEach((c) => {
       if (isAdminAccount({ email: c.email, participantId: c.participantId, usn: c.usn })) return;
-      coordMap.set(c.key, {
+      const customKeySeed = c.email || c.participantId || c.certId || c.key;
+      coordMap.set(customKeySeed, {
         ...c,
         isIssued: Boolean(issuedCertsMap[c.certId]),
         isSent: Boolean(issuedCertsMap[c.certId]?.emailSentAt)
@@ -914,6 +964,7 @@ export default function CertificateEmailsModal({
                   type="button"
                   onClick={() => {
                     setActiveTab(tab.id);
+                    setActivityFilter('all');
                     setShowAddForm(false);
                     setStatusNotice(null);
                   }}

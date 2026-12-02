@@ -50,13 +50,9 @@ service cloud.firestore {
     // === IGNITE EVENT COORDINATORS COLLECTION ===
     // Dedicated database storing temporary coordinators for the current IGNITE 2026 event.
     // Kept strictly separate from fixed coordinators & admins in `roles`.
-    // Readable by the coordinator themselves (for role resolution), fixed/IGNITE coordinators, and admins; writable by admins only.
+    // Readable by authenticated users (matching attendance/passes so collection queries always succeed); writable by admins only.
     match /igniteCoordinators/{coordId} {
-      allow read: if isAuthenticated() && (
-        ('email' in request.auth.token && request.auth.token.email.lower() == coordId.lower()) ||
-        isCoordinator() ||
-        isAdmin()
-      );
+      allow read: if isAuthenticated();
       allow create, update, delete: if isAdmin();
     }
 
