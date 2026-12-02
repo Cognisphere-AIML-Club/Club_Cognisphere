@@ -61,6 +61,8 @@ export function subscribeToIgniteCoordinators(callback) {
             id: docId,
             email,
             uid,
+            source: 'igniteCoordinators',
+            coordinatorType: 'temporary',
             ...data
           });
         });
@@ -147,6 +149,8 @@ export function subscribeToRolesCollection(callback) {
             id: docId,
             email,
             uid,
+            source: 'roles',
+            coordinatorType: 'fixed',
             ...data
           });
         });
@@ -603,43 +607,53 @@ export async function updateCoordinatorConfig(configData, updatedBy) {
 }
 
 /**
- * Set coordinator active state in both Firestore 'roles/{email}' AND 'settings/coordinatorConfig'.
- * When an Admin flips a coordinator's toggle between 'coordinator' and 'participant',
- * this updates the user's role document in Firestore and syncs activeStates.
+ * Set coordinator active state in its source collection (`roles/{email}` for fixed coordinators OR
+ * `igniteCoordinators/{id}` for temporary IGNITE coordinators) and sync `settings/coordinatorConfig`.
+ * Keeps temporary IGNITE coordinators strictly out of the `roles` collection.
  */
-export async function setCoordinatorRoleInDatabase({ email, usn, id, name, nextState, updatedBy }) {
+export async function setCoordinatorRoleInDatabase({ email, usn, id, name, nextState, source, updatedBy }) {
   const normEmail = email ? email.trim().toLowerCase() : '';
   const normUsn = usn ? usn.trim().toUpperCase() : '';
   const state = nextState === 'participant' ? 'participant' : 'coordinator';
 
-  // 1. If email is available, update or merge into Firestore 'roles/{normEmail}' and 'igniteCoordinators/{normEmail}'
-  if (normEmail) {
-    const payload = {
-      role: state,                 // 'coordinator' or 'participant'
-      coordinatorState: state,    // Explicit coordinator state
-      baseRole: 'coordinator',    // Remembers that this account is fundamentally a coordinator
-      email: normEmail,
-      ...(name ? { name: name.trim() } : {}),
-      ...(normUsn ? { usn: normUsn } : {}),
-      updatedAt: serverTimestamp(),
-      updatedBy: updatedBy || 'admin'
-    };
-    await setDoc(doc(db, 'roles', normEmail), payload, { merge: true });
-    await setDoc(doc(db, IGNITE_COORDINATORS_COLLECTION, normEmail), {
-      ...payload,
-      event: 'IGNITE-2026'
-    }, { merge: true });
-  } else if (id) {
+  let resolvedSource = source;
+  if (!resolvedSource && normEmail) {
     try {
-      await setDoc(doc(db, IGNITE_COORDINATORS_COLLECTION, id), {
-        role: state,
-        coordinatorState: state,
-        baseRole: 'coordinator',
-        event: 'IGNITE-2026',
-        updatedAt: serverTimestamp(),
-        updatedBy: updatedBy || 'admin'
-      }, { merge: true });
+      const roleSnap = await getDoc(doc(db, 'roles', normEmail));
+      if (roleSnap.exists()) {
+        resolvedSource = 'roles';
+      }
     } catch (_) {}
+  }
+  resolvedSource = resolvedSource || 'igniteCoordinators';
+
+  const basePayload = {
+    role: state,
+    coordinatorState: state,
+    baseRole: 'coordinator',
+    ...(normEmail ? { email: normEmail } : {}),
+    ...(name ? { name: name.trim() } : {}),
+    ...(normUsn ? { usn: normUsn } : {}),
+    updatedAt: serverTimestamp(),
+    updatedBy: updatedBy || 'admin'
+  };
+
+  if (resolvedSource === 'roles') {
+    if (normEmail) {
+      await setDoc(doc(db, 'roles', normEmail), basePayload, { merge: true });
+    } else if (id) {
+      await setDoc(doc(db, 'roles', id), basePayload, { merge: true });
+    }
+  } else {
+    const igniteDocId = id || normEmail;
+    if (igniteDocId) {
+      await setDoc(doc(db, IGNITE_COORDINATORS_COLLECTION, igniteDocId), {
+        ...basePayload,
+        event: 'IGNITE-2026',
+        source: 'igniteCoordinators',
+        coordinatorType: 'temporary'
+      }, { merge: true });
+    }
   }
 
   // 2. Update 'settings/coordinatorConfig' activeStates with all available keys
@@ -671,8 +685,8 @@ export async function setCoordinatorRoleInDatabase({ email, usn, id, name, nextS
 }
 
 /**
- * Add a coordinator for IGNITE 2026 and store in BOTH the dedicated `igniteCoordinators`
- * collection and Firestore `roles/{email}` (so staff auth/permissions work automatically).
+ * Add a temporary coordinator for IGNITE 2026 strictly in the `igniteCoordinators` collection
+ * (never writes into permanent `roles`).
  * Automatically pulls missing Name, USN, and UID from participants / participents collections.
  */
 export async function addCoordinatorToDatabase({
@@ -711,6 +725,8 @@ export async function addCoordinatorToDatabase({
     coordinatorState: 'coordinator',
     baseRole: 'coordinator',
     event: 'IGNITE-2026',
+    source: 'igniteCoordinators',
+    coordinatorType: 'temporary',
     ...(resolvedEmail ? { email: resolvedEmail } : {}),
     name: resolvedName,
     usn: resolvedUsn,
@@ -723,18 +739,13 @@ export async function addCoordinatorToDatabase({
     createdBy: addedBy || 'admin'
   };
 
-  // 1. Store in dedicated IGNITE 2026 coordinators database (`igniteCoordinators`)
+  // Store strictly in dedicated IGNITE 2026 coordinators database (`igniteCoordinators`) — keep separate from fixed `roles`
   const igniteDocId = buildIgniteCoordDocId({
     email: resolvedEmail,
     usn: resolvedUsn,
     name: resolvedName
   });
   await setDoc(doc(db, IGNITE_COORDINATORS_COLLECTION, igniteDocId), coordRecord, { merge: true });
-
-  // 2. Also create/update `roles/{resolvedEmail}` when email is known so login & rules permissions apply
-  if (resolvedEmail) {
-    await setDoc(doc(db, 'roles', resolvedEmail), coordRecord, { merge: true });
-  }
 
   // 3. Sync to settings/coordinatorConfig activeStates
   const activeUpdates = {};
@@ -775,7 +786,7 @@ export async function addCoordinatorToDatabase({
 
 /**
  * Update an existing coordinator's Name, Email, USN, and Event/Room assignment
- * across both `igniteCoordinators` and `roles` collections.
+ * within its own collection (`igniteCoordinators` for temporary IGNITE coordinators, `roles` for fixed).
  */
 export async function updateCoordinatorInDatabase({
   id = '',
@@ -787,6 +798,7 @@ export async function updateCoordinatorInDatabase({
   assignedEvent = '',
   assignedRoom = '',
   coordinatorState = 'coordinator',
+  source = 'igniteCoordinators',
   updatedBy = 'admin'
 }) {
   const newEmail = (email || '').trim().toLowerCase();
@@ -797,17 +809,20 @@ export async function updateCoordinatorInDatabase({
   const cleanEvent = (assignedEvent || '').trim();
   const cleanRoom = (assignedRoom || '').trim();
   const state = coordinatorState === 'participant' ? 'participant' : 'coordinator';
+  const targetCollection = source === 'roles' ? 'roles' : IGNITE_COORDINATORS_COLLECTION;
 
   if (!newEmail && !cleanName) {
     throw new Error('Coordinator name or email is required.');
   }
 
-  const targetIgniteId = newEmail || id || buildIgniteCoordDocId({ email: newEmail, usn: cleanUsn, name: cleanName });
+  const targetDocId = newEmail || id || buildIgniteCoordDocId({ email: newEmail, usn: cleanUsn, name: cleanName });
   const payload = {
     role: state,
     coordinatorState: state,
     baseRole: 'coordinator',
-    event: 'IGNITE-2026',
+    source: targetCollection,
+    coordinatorType: targetCollection === 'roles' ? 'fixed' : 'temporary',
+    ...(targetCollection === IGNITE_COORDINATORS_COLLECTION ? { event: 'IGNITE-2026' } : {}),
     name: cleanName || (newEmail ? newEmail.split('@')[0] : 'Coordinator'),
     usn: cleanUsn,
     activityId: cleanActivityId,
@@ -818,23 +833,17 @@ export async function updateCoordinatorInDatabase({
     updatedBy: updatedBy || 'admin'
   };
 
-  await setDoc(doc(db, IGNITE_COORDINATORS_COLLECTION, targetIgniteId), payload, { merge: true });
-  if (newEmail) {
-    await setDoc(doc(db, 'roles', newEmail), payload, { merge: true });
-  }
+  await setDoc(doc(db, targetCollection, targetDocId), payload, { merge: true });
 
-  // Clean up old doc keys if email or doc ID changed
-  if (id && id !== targetIgniteId) {
+  // Clean up old doc key within the same collection if email or doc ID changed
+  if (id && id !== targetDocId) {
     try {
-      await deleteDoc(doc(db, IGNITE_COORDINATORS_COLLECTION, id));
+      await deleteDoc(doc(db, targetCollection, id));
     } catch (_) {}
   }
-  if (oldEmail && newEmail && oldEmail !== newEmail) {
+  if (oldEmail && newEmail && oldEmail !== newEmail && oldEmail !== id) {
     try {
-      await deleteDoc(doc(db, IGNITE_COORDINATORS_COLLECTION, oldEmail));
-    } catch (_) {}
-    try {
-      await deleteDoc(doc(db, 'roles', oldEmail));
+      await deleteDoc(doc(db, targetCollection, oldEmail));
     } catch (_) {}
   }
 
@@ -856,7 +865,8 @@ export async function updateCoordinatorInDatabase({
   } catch (_) {}
 
   return {
-    id: targetIgniteId,
+    id: targetDocId,
+    source: targetCollection,
     email: newEmail,
     name: payload.name,
     usn: cleanUsn,
@@ -867,7 +877,8 @@ export async function updateCoordinatorInDatabase({
 }
 
 /**
- * Automatically syncs resolved participant name, USN, and UID to roles & igniteCoordinators in Firestore
+ * Automatically syncs resolved participant name, USN, and UID back to the coordinator's own collection
+ * (`roles` for fixed coordinators, `igniteCoordinators` for temporary IGNITE coordinators).
  */
 export async function syncCoordinatorDetailsInDatabase(coord) {
   const email = (coord.email || (coord.id && coord.id.includes('@') ? coord.id : '')).trim().toLowerCase();
@@ -883,33 +894,32 @@ export async function syncCoordinatorDetailsInDatabase(coord) {
       ...(details.uid ? { uid: details.uid } : {}),
       updatedAt: serverTimestamp()
     };
-    try {
-      await setDoc(doc(db, 'roles', docKey), syncPatch, { merge: true });
-    } catch (e) {}
-    try {
-      await setDoc(doc(db, IGNITE_COORDINATORS_COLLECTION, coord.id || docKey), {
-        ...syncPatch,
-        event: 'IGNITE-2026'
-      }, { merge: true });
-    } catch (e) {}
+    if (coord.source === 'roles') {
+      try {
+        await setDoc(doc(db, 'roles', coord.id || docKey), syncPatch, { merge: true });
+      } catch (e) {}
+    } else {
+      try {
+        await setDoc(doc(db, IGNITE_COORDINATORS_COLLECTION, coord.id || docKey), {
+          ...syncPatch,
+          event: 'IGNITE-2026'
+        }, { merge: true });
+      } catch (e) {}
+    }
     return details;
   }
   return null;
 }
 
 /**
- * Remove a coordinator from `igniteCoordinators` and `roles`
+ * Remove a coordinator strictly from its own collection (`igniteCoordinators` or `roles`)
  */
-export async function removeCoordinatorFromDatabase(emailOrId, removedBy) {
-  if (!emailOrId) return;
-  const raw = emailOrId.trim();
+export async function removeCoordinatorFromDatabase(emailOrId, removedBy, { source = 'igniteCoordinators', id = '' } = {}) {
+  const raw = (id || emailOrId || '').trim();
+  if (!raw) return;
   const cleanKey = raw.includes('@') ? raw.toLowerCase() : raw;
 
-  try {
-    await deleteDoc(doc(db, IGNITE_COORDINATORS_COLLECTION, cleanKey));
-  } catch (_) {}
-
-  if (cleanKey.includes('@')) {
+  if (source === 'roles') {
     const roleDocRef = doc(db, 'roles', cleanKey);
     try {
       await deleteDoc(roleDocRef);
@@ -925,5 +935,10 @@ export async function removeCoordinatorFromDatabase(emailOrId, removedBy) {
         { merge: true }
       );
     }
+    return;
   }
+
+  try {
+    await deleteDoc(doc(db, IGNITE_COORDINATORS_COLLECTION, cleanKey));
+  } catch (_) {}
 }

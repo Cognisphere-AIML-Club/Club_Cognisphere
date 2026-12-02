@@ -429,79 +429,85 @@ export default function ProfileEditPage({
     }
   }, [effectiveIsAdmin]);
 
-  // Pull all coordinators dynamically from the IGNITE coordinators DB ('igniteCoordinators') & 'roles' collection.
+  // Pull fixed coordinators ('roles') and temporary IGNITE coordinators ('igniteCoordinators') cleanly without mixing collections.
   // Name and USN are automatically pulled from the database 'participants' / 'participents' collections.
   const allCoordinators = useMemo(() => {
     const mergedMap = new Map();
 
-    [...rolesFromDb, ...igniteCoordinatorsFromDb].forEach((r) => {
-      const docEmail = (r.email || (r.id && r.id.includes('@') ? r.id : '')).trim().toLowerCase();
-      const docUid = r.uid || (!r.id?.includes('@') && !r.id?.startsWith('coord_') ? r.id : '');
-      const docUsn = (r.usn || '').trim().toUpperCase();
-      const rawRole = (r.role || '').toLowerCase();
-      const baseRole = (r.baseRole || '').toLowerCase();
-      const coordState = r.coordinatorState;
+    const processRecords = (records, defaultSource) => {
+      records.forEach((r) => {
+        const docEmail = (r.email || (r.id && r.id.includes('@') ? r.id : '')).trim().toLowerCase();
+        const docUid = r.uid || (!r.id?.includes('@') && !r.id?.startsWith('coord_') ? r.id : '');
+        const docUsn = (r.usn || '').trim().toUpperCase();
+        const rawRole = (r.role || '').toLowerCase();
+        const baseRole = (r.baseRole || '').toLowerCase();
+        const coordState = r.coordinatorState;
+        const source = r.source || defaultSource;
 
-      // Identify whether this record is a coordinator
-      const isCoord =
-        rawRole === 'coordinator' ||
-        baseRole === 'coordinator' ||
-        coordState !== undefined ||
-        r.isCoordinator === true;
+        // Identify whether this record is a coordinator
+        const isCoord =
+          rawRole === 'coordinator' ||
+          baseRole === 'coordinator' ||
+          coordState !== undefined ||
+          r.isCoordinator === true;
 
-      if (!isCoord) return;
+        if (!isCoord) return;
 
-      // Dynamically resolve Name & USN from database participants collection (keyed by UID, Email, USN)
-      const p =
-        (docUid && participantsMap[docUid]) ||
-        (docUid && participantsMap[docUid.toLowerCase()]) ||
-        (docEmail && participantsMap[docEmail]) ||
-        (docUsn && participantsMap[docUsn]) ||
-        (r.id && participantsMap[r.id]) ||
-        {};
+        // Dynamically resolve Name & USN from database participants collection (keyed by UID, Email, USN)
+        const p =
+          (docUid && participantsMap[docUid]) ||
+          (docUid && participantsMap[docUid.toLowerCase()]) ||
+          (docEmail && participantsMap[docEmail]) ||
+          (docUsn && participantsMap[docUsn]) ||
+          (r.id && participantsMap[r.id]) ||
+          {};
 
-      const resolvedName =
-        p.name ||
-        r.name ||
-        (docEmail ? docEmail.split('@')[0] : '') ||
-        docUid ||
-        'Coordinator';
+        const resolvedName =
+          p.name ||
+          r.name ||
+          (docEmail ? docEmail.split('@')[0] : '') ||
+          docUid ||
+          'Coordinator';
 
-      const resolvedUsn =
-        p.usn ||
-        docUsn ||
-        '';
+        const resolvedUsn =
+          p.usn ||
+          docUsn ||
+          '';
 
-      const resolvedEmail = docEmail || p.email || r.email || '';
+        const resolvedEmail = docEmail || p.email || r.email || '';
 
-      // Resolve room and activity safely
-      const matchAct = activities.find(
-        a => (r.activityId && a.id === r.activityId) ||
-          (r.assignedEvent && (a.id === r.assignedEvent || (a.name && typeof a.name === 'string' && a.name.toLowerCase() === String(r.assignedEvent).toLowerCase()))) ||
-          (r.assignedRoom && (a.room && typeof a.room === 'string' && a.room.toLowerCase() === String(r.assignedRoom).toLowerCase()))
-      );
+        // Resolve room and activity safely
+        const matchAct = activities.find(
+          a => (r.activityId && a.id === r.activityId) ||
+            (r.assignedEvent && (a.id === r.assignedEvent || (a.name && typeof a.name === 'string' && a.name.toLowerCase() === String(r.assignedEvent).toLowerCase()))) ||
+            (r.assignedRoom && (a.room && typeof a.room === 'string' && a.room.toLowerCase() === String(r.assignedRoom).toLowerCase()))
+        );
 
-      const resolvedActivityId = r.activityId || matchAct?.id || '';
-      const resolvedEvent = r.assignedEvent || matchAct?.name || '';
-      const resolvedRoom = r.assignedRoom || matchAct?.room || '';
-      const dedupKey = resolvedEmail || r.id || docUid || resolvedName;
+        const resolvedActivityId = r.activityId || matchAct?.id || '';
+        const resolvedEvent = r.assignedEvent || matchAct?.name || '';
+        const resolvedRoom = r.assignedRoom || matchAct?.room || '';
+        const dedupKey = `${source}::${resolvedEmail || r.id || docUid || resolvedName}`;
 
-      const prev = mergedMap.get(dedupKey) || {};
-      mergedMap.set(dedupKey, {
-        ...prev,
-        id: r.id || prev.id || (resolvedEmail ? `role_${resolvedEmail}` : `role_${docUid}`),
-        email: resolvedEmail || prev.email || '',
-        uid: docUid || prev.uid || '',
-        name: resolvedName || prev.name || 'Coordinator',
-        usn: resolvedUsn || prev.usn || '',
-        activityId: resolvedActivityId || prev.activityId || '',
-        assignedEvent: resolvedEvent || prev.assignedEvent || '',
-        assignedRoom: resolvedRoom || prev.assignedRoom || '',
-        firestoreRole: rawRole || prev.firestoreRole || 'coordinator',
-        coordinatorState: coordState || rawRole || prev.coordinatorState || 'coordinator',
-        fromDb: true
+        mergedMap.set(dedupKey, {
+          id: r.id || (resolvedEmail ? `${source}_${resolvedEmail}` : `${source}_${docUid}`),
+          source,
+          coordinatorType: source === 'roles' ? 'fixed' : 'temporary',
+          email: resolvedEmail || '',
+          uid: docUid || '',
+          name: resolvedName || 'Coordinator',
+          usn: resolvedUsn || '',
+          activityId: resolvedActivityId || '',
+          assignedEvent: resolvedEvent || '',
+          assignedRoom: resolvedRoom || '',
+          firestoreRole: rawRole || 'coordinator',
+          coordinatorState: coordState || rawRole || 'coordinator',
+          fromDb: true
+        });
       });
-    });
+    };
+
+    processRecords(rolesFromDb, 'roles');
+    processRecords(igniteCoordinatorsFromDb, 'igniteCoordinators');
 
     return Array.from(mergedMap.values());
   }, [rolesFromDb, igniteCoordinatorsFromDb, participantsMap, activities]);
@@ -597,7 +603,7 @@ export default function ProfileEditPage({
       activeStates: newActiveStates
     }));
 
-    // 2. Immediate persist to Firestore roles and settings
+    // 2. Immediate persist to the coordinator's collection ('roles' for fixed, 'igniteCoordinators' for temporary) and settings
     try {
       await setCoordinatorRoleInDatabase({
         email: normEmail,
@@ -605,6 +611,7 @@ export default function ProfileEditPage({
         id: coordId,
         name: coord.name,
         nextState,
+        source: coord.source,
         updatedBy: user?.email || 'admin'
       });
 
@@ -662,7 +669,7 @@ export default function ProfileEditPage({
         (coord.assignedEvent && (a.id === coord.assignedEvent || (a.name && a.name.toLowerCase() === String(coord.assignedEvent).toLowerCase())))
     ) : null;
 
-    setEditingCoordId(coord.id);
+    setEditingCoordId(`${coord.source}_${coord.id}`);
     setEditCoordName(coord.name || '');
     setEditCoordEmail(coord.email || '');
     setEditCoordUsn(coord.usn || '');
@@ -690,6 +697,7 @@ export default function ProfileEditPage({
         assignedEvent: isAllEvents ? 'All Events' : (selectedAct?.name || ''),
         assignedRoom: isAllEvents ? 'All Rooms' : (selectedAct?.room || ''),
         coordinatorState: currentState,
+        source: coord.source,
         updatedBy: user?.email || 'admin'
       });
 
@@ -716,14 +724,20 @@ export default function ProfileEditPage({
   };
 
   const handleDeleteCoordinator = async (coord) => {
-    const targetKey = coord?.email || coord?.id;
+    const targetKey = coord?.source === 'igniteCoordinators'
+      ? (coord?.id || coord?.email)
+      : (coord?.email || coord?.id);
     if (!targetKey) return;
-    if (!window.confirm(`Are you sure you want to remove coordinator access for ${coord.name || targetKey}?`)) {
+    const kindLabel = coord?.source === 'roles' ? 'fixed coordinator (roles)' : 'IGNITE coordinator';
+    if (!window.confirm(`Are you sure you want to remove ${kindLabel} access for ${coord.name || targetKey}?`)) {
       return;
     }
     try {
-      await removeCoordinatorFromDatabase(targetKey, user?.email || 'admin');
-      setSuccessToast(`${coord.name || targetKey} removed from coordinators.`);
+      await removeCoordinatorFromDatabase(targetKey, user?.email || 'admin', {
+        source: coord?.source || 'igniteCoordinators',
+        id: coord?.id || ''
+      });
+      setSuccessToast(`${coord.name || targetKey} removed from ${coord?.source === 'roles' ? 'fixed roles' : 'IGNITE coordinators'}.`);
       setTimeout(() => setSuccessToast(''), 3500);
     } catch (err) {
       console.error('Failed to remove coordinator:', err);
@@ -2258,7 +2272,7 @@ export default function ProfileEditPage({
                       </div>
                       <div className="flex items-center justify-between pt-1">
                         <p className="text-[10px] text-secondary">
-                          Stored in IGNITE coordinators database (<code className="font-mono text-primary">igniteCoordinators</code>) &amp; <code className="font-mono text-primary">roles</code>
+                          Stored strictly in IGNITE coordinators database (<code className="font-mono text-primary">igniteCoordinators</code>) &mdash; separate from fixed <code className="font-mono">roles</code>
                         </p>
                         <div className="flex items-center gap-2">
                           <button
@@ -2332,10 +2346,11 @@ export default function ProfileEditPage({
                           a => coord.activityId && a.id === coord.activityId
                         )?.name)) || '';
 
-                        if (editingCoordId === coord.id) {
+                        const rowKey = `${coord.source}_${coord.id}`;
+                        if (editingCoordId === rowKey) {
                           return (
                             <div
-                              key={coord.id}
+                              key={rowKey}
                               className="pt-3 first:pt-1 pb-2 space-y-2.5 bg-surface-container/60 p-3 rounded-xl border border-primary/25 text-xs animate-fadeIn"
                             >
                               <div className="flex items-center justify-between">
@@ -2424,12 +2439,18 @@ export default function ProfileEditPage({
 
                         return (
                           <div
-                            key={coord.id}
+                            key={rowKey}
                             className="pt-2.5 first:pt-0 pb-1.5 flex items-center justify-between gap-3 text-xs"
                           >
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-1.5 flex-wrap">
                                 <span className="font-bold text-on-surface">{coord.name}</span>
+                                <span className={`text-[9px] font-bold px-1.5 py-0.2 rounded-full border ${coord.source === 'roles'
+                                  ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/20'
+                                  : 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/20'
+                                  }`}>
+                                  {coord.source === 'roles' ? 'Fixed' : 'IGNITE Temp'}
+                                </span>
                                 {coord.usn && (
                                   <span className="font-mono text-[10px] font-bold px-1.5 py-0.2 rounded bg-surface-container text-primary border border-surface-container-high">
                                     {coord.usn}

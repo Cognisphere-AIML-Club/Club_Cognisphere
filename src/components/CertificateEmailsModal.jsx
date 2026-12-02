@@ -311,6 +311,7 @@ export default function CertificateEmailsModal({
 
         coordMap.set(keySeed, {
           key: `coord_${keySeed}`,
+          source: r.source || 'igniteCoordinators',
           recipientType: 'coordinator',
           participantId: r.uid || r.id || `coord_${certId}`,
           name,
@@ -396,15 +397,37 @@ export default function CertificateEmailsModal({
     });
   }, [selectedItem, effectiveName]);
 
-  // Persist a certificate record to Firestore so /verify?id=... resolves immediately
+  // Persist a certificate record to Firestore so /verify?id=... resolves immediately,
+  // and ensure any coordinator email added/updated in Email Service is saved to `igniteCoordinators`.
   const ensureIssued = async (item, nameOverride = null, emailOverride = null) => {
+    const resolvedName = nameOverride || item.name;
+    const resolvedEmail = (emailOverride !== null ? emailOverride : item.email || '').trim().toLowerCase();
+
+    if (item.recipientType === 'coordinator' && resolvedEmail && resolvedEmail.includes('@')) {
+      const origEmail = (item.email || '').trim().toLowerCase();
+      if (resolvedEmail !== origEmail || item.source !== 'roles') {
+        try {
+          await addCoordinatorToDatabase({
+            email: resolvedEmail,
+            name: resolvedName,
+            usn: item.usn || '',
+            activityId: item.activityId || 'all',
+            assignedEvent: item.activityName || 'All Events',
+            addedBy: 'email_service'
+          });
+        } catch (coordErr) {
+          console.warn('IGNITE coordinator email sync notice:', coordErr?.message);
+        }
+      }
+    }
+
     return recordCertificateIssuance({
       certId: item.certId,
       certType: item.recipientType,
       participantId: item.participantId || item.certId,
-      participantName: nameOverride || item.name,
+      participantName: resolvedName,
       participantUsn: item.usn || '',
-      participantEmail: emailOverride !== null ? emailOverride : item.email,
+      participantEmail: resolvedEmail,
       activityId: item.activityId,
       activityName: item.activityName,
       rank: item.rank || null,

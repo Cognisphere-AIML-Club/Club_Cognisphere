@@ -21,11 +21,15 @@ service cloud.firestore {
       );
     }
 
-    // Coordinator check: role is 'coordinator' or user is admin
+    // Coordinator check: permanent coordinator in 'roles', temporary IGNITE coordinator in 'igniteCoordinators', or user is admin
     function isCoordinator() {
-      return isAuthenticated() &&
-        exists(/databases/$(database)/documents/roles/$(userEmail())) &&
-        (get(/databases/$(database)/documents/roles/$(userEmail())).data.role == 'coordinator' || isAdmin());
+      return isAuthenticated() && (
+        isAdmin() ||
+        (exists(/databases/$(database)/documents/roles/$(userEmail())) &&
+         get(/databases/$(database)/documents/roles/$(userEmail())).data.role == 'coordinator') ||
+        (exists(/databases/$(database)/documents/igniteCoordinators/$(userEmail())) &&
+         get(/databases/$(database)/documents/igniteCoordinators/$(userEmail())).data.role == 'coordinator')
+      );
     }
 
     // Judge check: role is 'judge' assigned to this activityId, or user is admin
@@ -44,10 +48,15 @@ service cloud.firestore {
     }
 
     // === IGNITE EVENT COORDINATORS COLLECTION ===
-    // Dedicated database storing coordinators for the current IGNITE 2026 event.
-    // Readable by authenticated users (for coordinator role & certificate sync); writable by admins only.
+    // Dedicated database storing temporary coordinators for the current IGNITE 2026 event.
+    // Kept strictly separate from fixed coordinators & admins in `roles`.
+    // Readable by the coordinator themselves (for role resolution), fixed/IGNITE coordinators, and admins; writable by admins only.
     match /igniteCoordinators/{coordId} {
-      allow read: if isAuthenticated();
+      allow read: if isAuthenticated() && (
+        ('email' in request.auth.token && request.auth.token.email.lower() == coordId.lower()) ||
+        isCoordinator() ||
+        isAdmin()
+      );
       allow create, update, delete: if isAdmin();
     }
 
