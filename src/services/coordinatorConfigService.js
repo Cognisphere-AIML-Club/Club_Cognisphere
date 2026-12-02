@@ -62,9 +62,6 @@ export function subscribeToIgniteCoordinators(callback) {
             email,
             uid,
             source: 'igniteCoordinators',
-            coordinatorType: 'temporary',
-            ...data
-          });
         });
         callback(list);
       },
@@ -146,15 +143,13 @@ export function subscribeToRolesCollection(callback) {
           const email = (data.email || (isEmailId ? docId : '')).trim().toLowerCase();
           const uid = data.uid || (!isEmailId ? docId : '');
           roles.push({
+            ...data,
             id: docId,
             email,
             uid,
             source: 'roles',
-            coordinatorType: 'fixed',
-            ...data
+            coordinatorType: 'fixed'
           });
-        });
-        callback(roles);
       },
       (err) => {
         console.warn('Roles collection notice (needs admin or rules permission):', err?.message);

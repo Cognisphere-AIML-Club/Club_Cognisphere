@@ -455,7 +455,7 @@ export default function CertificateEmailsModal({
 
     if (item.recipientType === 'coordinator' && resolvedEmail && resolvedEmail.includes('@')) {
       const origEmail = (item.email || '').trim().toLowerCase();
-      if (resolvedEmail !== origEmail || item.source !== 'roles') {
+      if (resolvedEmail !== origEmail || (item.source !== 'roles' && !item.skipCoordDbSync)) {
         try {
           await addCoordinatorToDatabase({
             email: resolvedEmail,
@@ -588,59 +588,59 @@ export default function CertificateEmailsModal({
 
   const handleAddCustomCoordinator = async (e) => {
     e.preventDefault();
-    const cleanName = customName.trim();
     const cleanEmail = customEmail.trim().toLowerCase();
-    const cleanUsn = customUsn.trim().toUpperCase();
-    if (!cleanName) return;
-
-    const act = getAct(customActivityId);
-    const certId = buildCertificateId({
-      certType: 'coordinator',
-      email: cleanEmail,
-      usn: cleanUsn,
-      participantId: cleanName
-    });
-    const verifyUrl = `${origin}/verify?id=${encodeURIComponent(certId)}`;
-    const newItem = {
-      key: `coord_custom_${certId}`,
-      recipientType: 'coordinator',
-      participantId: `coord_${certId}`,
-      name: cleanName,
-      usn: cleanUsn,
-      email: cleanEmail,
-      activityId: act?.id || 'coordinator',
-      activityName: act?.name || 'Event Coordination & Monitoring',
-      certId,
-      verifyUrl,
-      isIssued: true
-    };
+    if (!cleanEmail) return;
 
     try {
       setIssuingSingle(true);
+      const cachedProf = lookupParticipantProfile(participantsMap, { email: cleanEmail });
+
+      // Persist strictly in IGNITE 2026 coordinators database (`igniteCoordinators`) and pull Name & USN from all user collections
+      const savedCoord = await addCoordinatorToDatabase({
+        email: cleanEmail,
+        name: cachedProf?.name || '',
+        usn: cachedProf?.usn || '',
+        activityId: 'all',
+        assignedEvent: 'All Events',
+        assignedRoom: 'All Rooms',
+        addedBy: 'admin'
+      });
+
+      const resolvedName = (savedCoord?.name || cachedProf?.name || cleanEmail.split('@')[0] || 'Coordinator').trim();
+      const resolvedUsn = (savedCoord?.usn || cachedProf?.usn || '').trim().toUpperCase();
+      const certId = buildCertificateId({
+        certType: 'coordinator',
+        email: cleanEmail,
+        usn: resolvedUsn,
+        participantId: savedCoord?.uid || cachedProf?.uid || resolvedName
+      });
+      const verifyUrl = `${origin}/verify?id=${encodeURIComponent(certId)}`;
+      const newItem = {
+        key: `coord_${cleanEmail}`,
+        source: 'igniteCoordinators',
+        skipCoordDbSync: true,
+        recipientType: 'coordinator',
+        participantId: savedCoord?.uid || cachedProf?.uid || `coord_${certId}`,
+        name: resolvedName,
+        usn: resolvedUsn,
+        email: cleanEmail,
+        activityId: 'coordinator',
+        activityName: 'Event Coordination & Monitoring',
+        certId,
+        verifyUrl,
+        isIssued: true
+      };
+
       await ensureIssued(newItem);
-      // Persist permanently to IGNITE 2026 coordinators database (`igniteCoordinators` + `roles`)
-      try {
-        await addCoordinatorToDatabase({
-          email: cleanEmail,
-          name: cleanName,
-          usn: cleanUsn,
-          activityId: act?.id || 'all',
-          assignedEvent: act?.name || 'All Events',
-          assignedRoom: act ? (act.room || '') : 'All Rooms',
-          addedBy: 'admin'
-        });
-      } catch (coordErr) {
-        console.warn('Coordinator DB save notice:', coordErr?.message);
-      }
-      setCustomCoordinators(prev => [newItem, ...prev.filter(x => x.certId !== certId)]);
+      setCustomCoordinators(prev => [newItem, ...prev.filter(x => x.certId !== certId && x.email !== cleanEmail)]);
       setSelectedKey(newItem.key);
       setCustomName('');
       setCustomEmail('');
       setCustomUsn('');
       setShowAddForm(false);
-      setStatusNotice(`Saved ${cleanName} as IGNITE Coordinator & created certificate link (${certId})!`);
+      setStatusNotice(`Saved ${resolvedName} as IGNITE Coordinator & created certificate link (${certId})!`);
     } catch (err) {
-      alert(err.message || 'Failed to create coordinator certificate link');
+      alert(err.message || 'Failed to add coordinator');
     } finally {
       setIssuingSingle(false);
     }
@@ -1262,59 +1262,28 @@ export default function CertificateEmailsModal({
           </form>
         )}
 
-        {/* Inline Add Custom Coordinator Form */}
+        {/* Inline Add Custom Coordinator Form (Email only — Name & USN pulled from database) */}
         {activeTab === 'coordinator' && showAddForm && (
-          <form onSubmit={handleAddCustomCoordinator} className="px-5 py-3.5 bg-surface-container-low border-b border-surface-container grid grid-cols-1 sm:grid-cols-5 gap-2.5 items-end shrink-0">
-            <div className="sm:col-span-1">
-              <label className="block text-[10px] font-bold text-secondary uppercase mb-1">Coordinator Name *</label>
-              <input
-                type="text"
-                required
-                value={customName}
-                onChange={(e) => setCustomName(e.target.value)}
-                placeholder="Full Name"
-                className="w-full px-2.5 py-1.5 rounded-xl bg-surface-container-lowest border border-surface-container-high text-xs"
-              />
-            </div>
-            <div className="sm:col-span-1">
-              <label className="block text-[10px] font-bold text-secondary uppercase mb-1">Email</label>
+          <form onSubmit={handleAddCustomCoordinator} className="px-5 py-3.5 bg-surface-container-low border-b border-surface-container flex flex-col sm:flex-row gap-2.5 sm:items-end shrink-0">
+            <div className="flex-1">
+              <label className="block text-[10px] font-bold text-secondary uppercase mb-1">
+                Coordinator Email * <span className="font-normal lowercase text-secondary/80">(name &amp; USN auto-fetched from users DB)</span>
+              </label>
               <input
                 type="email"
+                required
                 value={customEmail}
                 onChange={(e) => setCustomEmail(e.target.value)}
                 placeholder="coord@gmail.com"
-                className="w-full px-2.5 py-1.5 rounded-xl bg-surface-container-lowest border border-surface-container-high text-xs"
+                className="w-full px-3 py-1.5 rounded-xl bg-surface-container-lowest border border-surface-container-high text-xs"
               />
-            </div>
-            <div className="sm:col-span-1">
-              <label className="block text-[10px] font-bold text-secondary uppercase mb-1">USN (Optional)</label>
-              <input
-                type="text"
-                value={customUsn}
-                onChange={(e) => setCustomUsn(e.target.value.toUpperCase())}
-                placeholder="1ST23AI..."
-                className="w-full px-2.5 py-1.5 rounded-xl bg-surface-container-lowest border border-surface-container-high text-xs font-mono uppercase"
-              />
-            </div>
-            <div className="sm:col-span-1">
-              <label className="block text-[10px] font-bold text-secondary uppercase mb-1">Event Monitored</label>
-              <select
-                value={customActivityId}
-                onChange={(e) => setCustomActivityId(e.target.value)}
-                className="w-full px-2.5 py-1.5 rounded-xl bg-surface-container-lowest border border-surface-container-high text-xs"
-              >
-                <option value="coordinator">All Event Operations</option>
-                {allActivities.map(a => (
-                  <option key={a.id} value={a.id}>{a.name}</option>
-                ))}
-              </select>
             </div>
             <button
               type="submit"
-              disabled={issuingSingle}
-              className="py-1.5 px-3 bg-primary hover:bg-primary-container text-on-primary font-bold rounded-xl text-xs shadow-xs h-[32px]"
+              disabled={issuingSingle || !customEmail.trim()}
+              className="py-1.5 px-4 bg-primary hover:bg-primary-container text-on-primary font-bold rounded-xl text-xs shadow-xs h-[32px] disabled:opacity-50"
             >
-              {issuingSingle ? 'Creating...' : 'Create Link'}
+              {issuingSingle ? 'Adding...' : 'Add Coordinator'}
             </button>
           </form>
         )}
